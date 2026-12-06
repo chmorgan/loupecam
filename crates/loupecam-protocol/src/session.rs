@@ -141,7 +141,7 @@ pub struct StreamGeometry {
 impl StreamGeometry {
     /// Upper bound on frame rate from sensor timing.
     pub fn max_fps(&self, exposure_lines: u16) -> f64 {
-        let lines = self.frame_length_lines.max(exposure_lines + 1) as f64;
+        let lines = u32::from(self.frame_length_lines).max(u32::from(exposure_lines) + 1) as f64;
         1e6 / (lines * ar1820::line_time_us(self.line_length_pck))
     }
 }
