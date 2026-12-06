@@ -518,7 +518,7 @@ impl Actor {
         let capture_mode = best_raw_mode(model);
         let switch = full_resolution && (self.settings.size_index != 0 || self.settings.roi.is_some()
             || self.settings.bit_depth != capture_mode.sample_format().bits());
-        let raw = if switch {
+        let (raw, geom) = if switch {
             self.status = Status::Busy("capturing at full resolution".into());
             self.shared.state.send_modify(|s| s.status = self.status.clone());
             // Use the camera's highest supported raw precision for stills.
@@ -530,7 +530,10 @@ impl Actor {
                 .cam
                 .start(&cfg)
                 .map_err(|e| e.to_string())
-                .and_then(|frames| grab(&frames, SETTLE_FRAMES));
+                .and_then(|frames| {
+                    let geom = live.cam.geometry().ok_or("no stream geometry")?;
+                    grab(&frames, SETTLE_FRAMES).map(|raw| (raw, geom))
+                });
             let restore = live.cam.start(&self.settings.stream_config(&gains)).map_err(|e| e.to_string());
             match restore {
                 Ok(frames) => {
@@ -544,15 +547,15 @@ impl Actor {
             r?
         } else {
             // A fresh frame, not one that may predate the request.
-            grab(&live.frames, 0)?
+            let geom = live.cam.geometry().ok_or("no stream geometry")?;
+            (grab(&live.frames, 0)?, geom)
         };
-        let geom = self.live.as_ref().and_then(|l| l.cam.geometry());
         let (size_index, origin) = if switch { (0, (0, 0)) } else { self.frame_place() };
         Ok(Captured {
             frame: FrameEnvelope { raw: Arc::new(raw), model, size_index, origin },
             calibration: self.shared.calibration.borrow().clone(),
             settings: self.settings.clone(),
-            exposure_us: geom.map_or(self.settings.exposure_us as f64, |g| g.exposure_us),
+            exposure_us: geom.exposure_us,
             gain: self.settings.gain,
         })
     }
@@ -661,7 +664,47 @@ fn best_raw_mode(model: &Model) -> loupecam::PixelMode {
 mod tests {
     use super::*;
     use loupecam::protocol::model::{MU1803, MU1803_HS};
-    use loupecam::PixelMode;
+    use loupecam::{PixelMode, SampleFormat};
+
+    fn simulated_actor(settings: Settings) -> Actor {
+        let shared = Arc::new(Shared {
+            state: watch::Sender::new(State { status: Status::Searching(None), device: None, settings: settings.clone() }),
+            stats: watch::Sender::new(LiveStats::default()),
+            frame: watch::Sender::new(None),
+            calibration: watch::Sender::new(Arc::new(Calibration::default())),
+        });
+        let (_, rx) = mpsc::channel();
+        Actor::new(shared, rx, settings, Source::Simulated)
+    }
+
+    #[test]
+    fn full_resolution_capture_keeps_its_exposure_after_preview_restore() {
+        use loupecam::protocol::sensor::ar1820;
+
+        let settings = Settings {
+            size_index: 2,
+            bit_depth: 8,
+            speed: 0,
+            exposure_us: 12_300,
+            auto_exposure: false,
+            anti_flicker: crate::settings::AntiFlicker::Off,
+            ..Settings::default()
+        };
+        let mut actor = simulated_actor(settings.clone());
+        actor.connect().unwrap();
+        let preview_exposure = actor.live.as_ref().unwrap().cam.geometry().unwrap().exposure_us;
+        let llp = ar1820::SIZES[0].line_length(settings.speed, true);
+        let capture_exposure = ar1820::lines_to_us(ar1820::exposure_lines(settings.exposure_us, llp), llp);
+        assert_ne!(preview_exposure, capture_exposure, "exercise different line quantisation");
+
+        let captured = actor.capture(true).unwrap();
+        assert_eq!(captured.exposure_us, capture_exposure);
+        assert_eq!(captured.frame.size_index, 0);
+        assert_eq!(captured.frame.raw.format, SampleFormat::U16 { bits: 12 });
+        let restored = actor.live.as_ref().unwrap().cam.geometry().unwrap();
+        assert_eq!(restored.exposure_us, preview_exposure);
+        assert_eq!(restored.format, SampleFormat::U8);
+    }
 
     #[test]
     fn stills_and_calibration_respect_native_bit_depth() {
