@@ -134,15 +134,25 @@ pub struct StreamGeometry {
     pub format: SampleFormat,
     pub line_length_pck: u16,
     pub frame_length_lines: u16,
+    /// Effective pixel rate selected by the camera's board and clock mode.
+    pub pixel_rate_hz: f64,
     /// Exposure actually programmed, in µs.
     pub exposure_us: f64,
 }
 
 impl StreamGeometry {
+    pub fn exposure_lines(&self, exposure_us: u32) -> u16 {
+        exposure_lines(exposure_us, self.line_length_pck, self.pixel_rate_hz)
+    }
+
+    pub fn lines_to_us(&self, lines: u16) -> f64 {
+        lines_to_us(lines, self.line_length_pck, self.pixel_rate_hz)
+    }
+
     /// Upper bound on frame rate from sensor timing.
     pub fn max_fps(&self, exposure_lines: u16) -> f64 {
         let lines = u32::from(self.frame_length_lines).max(u32::from(exposure_lines) + 1) as f64;
-        1e6 / (lines * ar1820::line_time_us(self.line_length_pck))
+        self.pixel_rate_hz / (lines * f64::from(self.line_length_pck))
     }
 }
 
@@ -160,6 +170,7 @@ pub struct Session<T: Transport> {
     t: T,
     key: u16,
     model: &'static Model,
+    pixel_rate_hz: f64,
     streaming: Option<Active>,
 }
 
@@ -175,7 +186,7 @@ impl<T: Transport> Session<T> {
     pub fn open(mut t: T, model: &'static Model, seed: u16) -> Result<(Self, DeviceInfo)> {
         let r = t.control_in(rq::SEED, seed, 0, 2)?;
         expect_ack(rq::SEED, &r)?;
-        let mut s = Session { t, key: rq::session_key(seed), model, streaming: None };
+        let mut s = Session { t, key: rq::session_key(seed), model, pixel_rate_hz: ar1820::PIXEL_RATE_HZ, streaming: None };
         s.transfer_enable(true)?;
         s.t.delay(SENSOR_POWER_UP);
         let sensor_id = s.read16(rq::READ_SENSOR_ID)?;
@@ -305,6 +316,7 @@ impl<T: Transport> Session<T> {
             format: cfg.pixel_mode.sample_format(),
             line_length_pck: line_length,
             frame_length_lines: frame_length,
+            pixel_rate_hz: self.pixel_rate_hz,
             exposure_us: ar1820::lines_to_us(lines, line_length),
         };
         self.streaming = Some(Active { cfg: cfg.clone(), geom });
@@ -324,10 +336,10 @@ impl<T: Transport> Session<T> {
     pub fn set_exposure(&mut self, exposure_us: u32) -> Result<f64> {
         let a = self.active_mut()?;
         a.cfg.exposure_us = exposure_us;
-        let (fl, ll) = (a.geom.frame_length_lines, a.geom.line_length_pck);
-        let lines = ar1820::exposure_lines(exposure_us, ll);
-        self.write_exposure_lines(fl, lines)?;
-        let us = ar1820::lines_to_us(lines, ll);
+        let geom = a.geom;
+        let lines = geom.exposure_lines(exposure_us);
+        self.write_exposure_lines(geom.frame_length_lines, lines)?;
+        let us = geom.lines_to_us(lines);
         self.active_mut()?.geom.exposure_us = us;
         Ok(us)
     }
@@ -344,12 +356,12 @@ impl<T: Transport> Session<T> {
         let a = self.active_mut()?;
         let ll = size.line_length(a.cfg.speed, a.cfg.pixel_mode.sixteen_bit());
         a.geom.line_length_pck = ll;
-        let (fl, us) = (a.geom.frame_length_lines, a.cfg.exposure_us);
+        let (geom, us) = (a.geom, a.cfg.exposure_us);
         self.hold(|s| s.write_sensor(reg::LINE_LENGTH_PCK, ll))?;
-        let lines = ar1820::exposure_lines(us, ll);
-        self.write_exposure_lines(fl, lines)?;
+        let lines = geom.exposure_lines(us);
+        self.write_exposure_lines(geom.frame_length_lines, lines)?;
         let a = self.active_mut()?;
-        a.geom.exposure_us = ar1820::lines_to_us(lines, ll);
+        a.geom.exposure_us = geom.lines_to_us(lines);
         Ok(a.geom)
     }
 
@@ -546,6 +558,16 @@ impl<T: Transport> Session<T> {
         let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
         Ok(String::from_utf8_lossy(&b[..end]).into_owned())
     }
+}
+
+fn exposure_lines(exposure_us: u32, line_length_pck: u16, pixel_rate_hz: f64) -> u16 {
+    (f64::from(exposure_us) * pixel_rate_hz / 1e6 / f64::from(line_length_pck))
+        .round()
+        .clamp(1.0, f64::from(u16::MAX)) as u16
+}
+
+fn lines_to_us(lines: u16, line_length_pck: u16, pixel_rate_hz: f64) -> f64 {
+    f64::from(lines) * f64::from(line_length_pck) / pixel_rate_hz * 1e6
 }
 
 fn context(e: Error, what: String) -> Error {

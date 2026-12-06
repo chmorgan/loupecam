@@ -419,7 +419,7 @@ impl Actor {
             height: env.raw.height,
             fps: s.fps,
             max_fps: geom.map_or(0.0, |g| {
-                g.max_fps(loupecam::protocol::sensor::ar1820::exposure_lines(self.settings.exposure_us, g.line_length_pck))
+                g.max_fps(g.exposure_lines(self.settings.exposure_us))
             }),
             frames: s.frames,
             dropped: s.dropped,

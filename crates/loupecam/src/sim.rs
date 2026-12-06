@@ -107,6 +107,7 @@ impl SimCamera {
             format: p.format,
             line_length_pck: llp,
             frame_length_lines: size.frame_length_lines,
+            pixel_rate_hz: ar1820::PIXEL_RATE_HZ,
             exposure_us: ar1820::lines_to_us(lines, llp),
         })
     }

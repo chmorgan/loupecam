@@ -287,7 +287,7 @@ pub struct Geometry {
 
 impl From<StreamGeometry> for Geometry {
     fn from(g: StreamGeometry) -> Self {
-        let lines = loupecam::protocol::sensor::ar1820::exposure_lines(g.exposure_us.round() as u32, g.line_length_pck);
+        let lines = g.exposure_lines(g.exposure_us.round() as u32);
         Geometry {
             width: g.resolution.width,
             height: g.resolution.height,
