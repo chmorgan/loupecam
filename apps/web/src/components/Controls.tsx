@@ -59,10 +59,7 @@ export function Controls({ s, device, stats, patch, onWhiteBalanceOnce, onClearR
         />
         <Segmented
           value={s.bitDepth}
-          options={[
-            [8, '8-bit'],
-            [12, '12-bit'],
-          ]}
+          options={device && device.maxBitDepth < 12 ? [[8, '8-bit']] : [[8, '8-bit'], [12, '12-bit']]}
           onChange={(v) => patch({ bitDepth: v })}
         />
         <Select
