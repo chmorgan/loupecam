@@ -6,7 +6,7 @@ use loupecam_protocol::model::MU1803_HS;
 use loupecam_protocol::request as rq;
 use loupecam_protocol::sensor::ar1820::Gain;
 use loupecam_protocol::session::{IspConfig, PixelMode, Roi};
-use loupecam_protocol::{Result, Session, StreamConfig, Transport};
+use loupecam_protocol::{Error, Result, Session, StreamConfig, Transport};
 use std::io::Write;
 
 /// Records every transfer (with plain wValue/wIndex) and fabricates plausible replies.
@@ -153,4 +153,28 @@ fn roi_and_speed_changes() {
     s.transport().log.clear();
     s.set_speed(0).unwrap();
     assert_seq(&s.transport().log, &fixture("speed0_1228x922"), false);
+}
+
+#[test]
+fn invalid_hs_roi_is_rejected_before_io_and_preserves_an_active_stream() {
+    let valid = StreamConfig::new(2, PixelMode::Raw8);
+    for active in [false, true] {
+        let mut session = opened();
+        let geometry = if active { Some(session.start(&valid).unwrap()) } else { None };
+        session.transport().log.clear();
+        for roi in [
+            Roi { x: 0, y: 0, width: 15, height: 480 },
+            Roi { x: 0, y: 0, width: 640, height: 15 },
+            Roi { x: 600, y: 0, width: 640, height: 480 },
+            Roi { x: 0, y: 500, width: 640, height: 480 },
+        ] {
+            let mut invalid = valid.clone();
+            invalid.roi = Some(roi);
+            assert!(matches!(session.validate_config(&invalid), Err(Error::OutOfRange(_))));
+            assert!(matches!(session.start(&invalid), Err(Error::OutOfRange(_))));
+            assert!(session.transport().log.is_empty());
+            assert_eq!(session.config(), active.then_some(&valid));
+            assert_eq!(session.geometry(), geometry);
+        }
+    }
 }

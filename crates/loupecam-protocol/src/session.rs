@@ -267,7 +267,10 @@ impl<T: Transport> Session<T> {
         if self.model.profile == CameraProfile::Mu1803 {
             self.validate_mu1803_config(cfg)?;
         }
-        Self::size_mode(cfg.size_index)?;
+        let size = Self::size_mode(cfg.size_index)?;
+        if let Some(roi) = cfg.roi {
+            ar1820::roi_window(&size, roi.x, roi.y, roi.width, roi.height)?;
+        }
         Ok(())
     }
 

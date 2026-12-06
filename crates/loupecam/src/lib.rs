@@ -133,6 +133,7 @@ impl Camera {
     /// Start streaming. Frames arrive on the returned receiver. Starting again
     /// reconfigures; earlier receivers are disconnected.
     pub fn start(&mut self, cfg: &StreamConfig) -> Result<FrameReceiver> {
+        self.session.validate_config(cfg)?;
         self.stop()?;
         if self.needs_reseed {
             self.session.reseed(random_u16())?;
