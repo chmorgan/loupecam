@@ -83,7 +83,12 @@ pub async fn check(app: &AppHandle, interactive: bool) {
 
 async fn check_inner(app: &AppHandle, interactive: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let current = app.package_info().version.to_string();
-    let Some(update) = app.updater()?.check().await? else {
+    let updater = app.updater_builder()
+        .version_comparator(|current, release| {
+            loupecam_update::is_newer_release(&release.version, &current)
+        })
+        .build()?;
+    let Some(update) = updater.check().await? else {
         if interactive {
             message(app, MessageDialogKind::Info, "No updates", &format!("LoupeCam {current} is the latest version.")).await;
         }

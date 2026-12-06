@@ -3127,6 +3127,7 @@ version = "0.1.2"
 dependencies = [
  "dirs 7.0.0",
  "loupecam-server",
+ "loupecam-update",
  "serde",
  "serde_json",
  "tauri",

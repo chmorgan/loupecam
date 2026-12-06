@@ -87,6 +87,11 @@ pub fn current_version() -> semver::Version {
     semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("valid package version")
 }
 
+/// Compare release precedence without treating Git build metadata as a release.
+pub fn is_newer_release(candidate: &semver::Version, current: &semver::Version) -> bool {
+    candidate.cmp_precedence(current).is_gt()
+}
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(120)))
@@ -110,7 +115,7 @@ pub fn check() -> Result<Option<Release>> {
     }
     let version = semver::Version::parse(gh.tag_name.trim_start_matches('v'))
         .map_err(|e| Error::Release(format!("tag {:?}: {e}", gh.tag_name)))?;
-    if version <= current_version() {
+    if !is_newer_release(&version, &current_version()) {
         return Ok(None);
     }
     let name = asset_name();
@@ -215,6 +220,19 @@ pub fn restart() -> std::io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_precedence_ignores_build_metadata() {
+        for (current, candidate, newer) in [
+            ("0.2.0+dev.45.g485ed9b", "0.2.0", false),
+            ("0.2.0+dev.45.g485ed9b.dirty", "0.2.0+other", false),
+            ("0.2.0+dev.45.g485ed9b", "0.2.1", true),
+            ("0.3.0-rc.1+dev.4.gabcdef0", "0.3.0", true),
+            ("0.2.0", "0.1.2", false),
+        ] {
+            assert_eq!(is_newer_release(&candidate.parse().unwrap(), &current.parse().unwrap()), newer);
+        }
+    }
 
     #[test]
     fn asset_names() {
