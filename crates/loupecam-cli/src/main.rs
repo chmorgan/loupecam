@@ -354,8 +354,11 @@ fn main() -> Result<()> {
             let t0 = Instant::now();
             let mut n = 0u32;
             let mut first = None;
+            // Startup can discard partial frames; slow USB2 modes and long
+            // exposures need more than a fixed two-second wait.
+            let frame_wait = geom.frame_timeout();
             while t0.elapsed().as_secs_f64() < seconds {
-                match rx.recv_timeout(Duration::from_secs(2)) {
+                match rx.recv_timeout(frame_wait) {
                     Ok(f) => {
                         n += 1;
                         first.get_or_insert_with(|| t0.elapsed());

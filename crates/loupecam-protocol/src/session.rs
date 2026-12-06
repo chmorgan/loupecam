@@ -154,6 +154,16 @@ impl StreamGeometry {
         let lines = u32::from(self.frame_length_lines).max(u32::from(exposure_lines) + 1) as f64;
         self.pixel_rate_hz / (lines * f64::from(self.line_length_pck))
     }
+
+    /// Time to allow for a frame, including startup's discarded partial frames.
+    /// Use the programmed exposure, which may have been clamped to the sensor's
+    /// integration limit, rather than the exposure originally requested.
+    pub fn frame_timeout(&self) -> std::time::Duration {
+        let line_seconds = f64::from(self.line_length_pck) / self.pixel_rate_hz;
+        let frame_seconds = (f64::from(self.frame_length_lines) * line_seconds)
+            .max(self.exposure_us / 1e6 + line_seconds);
+        std::time::Duration::from_secs_f64((3.0 * frame_seconds + 2.0).max(5.0))
+    }
 }
 
 /// Time the sensor needs after [`rq::TRANSFER`] enable before it answers on I²C.
