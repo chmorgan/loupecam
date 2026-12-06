@@ -339,7 +339,7 @@ impl Actor {
 
     /// Publish state now if `force`, else at most twice a second while dirty.
     fn publish_state(&mut self, force: bool) {
-        if !force && !(self.state_dirty && self.last_state.elapsed() > Duration::from_millis(500)) {
+        if !(force || self.state_dirty && self.last_state.elapsed() > Duration::from_millis(500)) {
             return;
         }
         self.shared.state.send_replace(State {
