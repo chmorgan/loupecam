@@ -627,13 +627,12 @@ impl Actor {
                 frames.recv_timeout(timeout).map_err(|e| e.to_string())?;
             }
             let n = spec.frames.max(1);
-            let mut sum: Vec<f32> = Vec::new();
-            let (mut w, mut h) = (0, 0);
+            let (w, h) = (geom.resolution.width, geom.resolution.height);
+            let mut sum = vec![0.0; w as usize * h as usize];
             for _ in 0..n {
                 let f = frames.recv_timeout(timeout).map_err(|e| e.to_string())?;
-                if sum.is_empty() {
-                    (w, h) = (f.width, f.height);
-                    sum = vec![0.0; (w * h) as usize];
+                if (f.width, f.height) != (w, h) {
+                    return Err("frame dimensions do not match stream geometry".into());
                 }
                 accumulate_calibration(&mut sum, &f)?;
             }
@@ -662,6 +661,12 @@ fn best_raw_mode(model: &Model) -> loupecam::PixelMode {
 /// multiples of 16; normalisation does not add precision to the source samples.
 fn accumulate_calibration(sum: &mut [f32], frame: &RawFrame) -> Result<(), String> {
     let bits = frame.format.bits();
+    if !(1..=16).contains(&bits)
+        || sum.len() != frame.width as usize * frame.height as usize
+        || frame.data.len() != sum.len() * frame.format.bytes_per_sample()
+    {
+        return Err("invalid raw frame during calibration".into());
+    }
     let scale = 2f32.powi(12 - i32::from(bits));
     match frame.format {
         loupecam::SampleFormat::U8 => {
@@ -751,5 +756,13 @@ mod tests {
         let mut sum12 = vec![0.0; 4];
         accumulate_calibration(&mut sum12, &frame12).unwrap();
         assert_eq!(measurement.mean, sum12);
+    }
+
+    #[test]
+    fn invalid_calibration_frame_does_not_partially_accumulate() {
+        let frame = raw(SampleFormat::U8, vec![1, 2, 3]);
+        let mut sum = vec![10.0; 4];
+        assert!(accumulate_calibration(&mut sum, &frame).is_err());
+        assert_eq!(sum, [10.0; 4]);
     }
 }
