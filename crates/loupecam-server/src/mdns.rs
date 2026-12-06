@@ -58,7 +58,7 @@ impl Template {
     fn infos(&self, device: Option<&DeviceSummary>) -> mdns_sd::Result<Vec<ServiceInfo>> {
         let mut txt = BTreeMap::from([
             ("txtvers", "1".to_string()),
-            ("version", env!("CARGO_PKG_VERSION").to_string()),
+            ("version", loupecam_update::VERSION.to_string()),
             ("path", "/".to_string()),
             ("ui", if self.web_ui { "1" } else { "0" }.to_string()),
             ("auth", self.auth.announced().to_string()),
