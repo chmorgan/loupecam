@@ -141,6 +141,15 @@ pub const SIZES: [SizeMode; 3] = [
     },
 ];
 
+/// MU1803 base line lengths from the vendor driver, indexed by size and speed.
+/// Sensor register 0x3064 bit 13 selects the 267 MHz branch. When clear, the
+/// driver uses 534 MHz and doubles these line lengths.
+pub const MU1803_LINE_LENGTHS: [[u16; 4]; 3] = [
+    [24000, 20000, 17000, 12500],
+    [14500, 12000, 10000, 8000],
+    [13400, 12000, 10000, 8000],
+];
+
 impl SizeMode {
     pub fn line_length(&self, speed: u8, sixteen_bit: bool) -> u16 {
         let ll = self.line_length[speed.min(3) as usize];

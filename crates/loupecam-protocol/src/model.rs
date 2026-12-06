@@ -59,6 +59,8 @@ pub struct Model {
     pub vendor_id: u16,
     pub product_id: u16,
     pub sensor: SensorKind,
+    /// Camera-board protocol and timing, independent of the sensor family.
+    pub profile: CameraProfile,
     /// Streamable sizes, largest first. Index = the "size index" used throughout.
     pub resolutions: &'static [Resolution],
     /// Pixel pitch in micrometres.
@@ -78,12 +80,19 @@ pub struct Model {
     pub daylight_wb: WbGains,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraProfile {
+    Mu1803Hs,
+    Mu1803,
+}
+
 /// AmScope MU1803-HS: 18 MP, onsemi AR1820HS, USB 3.0.
 pub const MU1803_HS: Model = Model {
     name: "MU1803-HS",
     vendor_id: 0x0547,
     product_id: 0x1142,
     sensor: SensorKind::Ar1820,
+    profile: CameraProfile::Mu1803Hs,
     resolutions: &[
         Resolution::new(4912, 3684),
         Resolution::new(2456, 1842),
@@ -103,8 +112,23 @@ pub const MU1803_HS: Model = Model {
     daylight_wb: WbGains { r: 1.53, g: 1.0, b: 1.71 },
 };
 
+/// AmScope MU1803 on USB 3. Its older board uses a different control protocol.
+/// Only the captured RAW8 transport is supported.
+pub const MU1803: Model = Model {
+    name: "MU1803",
+    product_id: 0x3018,
+    profile: CameraProfile::Mu1803,
+    max_bit_depth: 8,
+    // Native and vendor-processed colour-bar captures confirm the MU1803 phase.
+    color: ColorFilter::Bayer(BayerPattern::Grbg),
+    // SDK RAW matches wire order, but its RGB output vertically flips those rows.
+    rows_bottom_up: true,
+    bad_last_row: &[],
+    ..MU1803_HS
+};
+
 /// All models this crate knows how to drive.
-pub const MODELS: &[Model] = &[MU1803_HS];
+pub const MODELS: &[Model] = &[MU1803_HS, MU1803];
 
 /// Look up a model by USB IDs.
 pub fn find(vendor_id: u16, product_id: u16) -> Option<&'static Model> {

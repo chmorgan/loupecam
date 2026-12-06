@@ -1,0 +1,20 @@
+# Native ToupSDK 62 USB traces, macOS: MU1803 USB3 (0547:3018), firmware 3.5.5.20210708, FPGA 5.2.
+# Successful RAW8 starts at every size/speed, exposure 20000 us and SDK gain 100.
+# Each row comes from 59 startup transfers, decoded with seed.rotate_right(4) for requests 0x0b/0x0d only.
+# All repeated writes to the listed registers agree. No device identity, factory data or image payloads.
+# Every field is decimal. Width = 4 * FPGA[0xa200]; height = FPGA[0xa400].
+# Sensor fields use registers 0x034c, 0x034e, 0x0342, 0x0340, 0x3012, 0x3040 in that order.
+# FPGA fields use registers 0xa200, 0xa400, 0xa600, 0xa800.
+# size speed width height fpga_width_div4 fpga_height sensor_width sensor_height line_length frame_length exposure_lines read_mode fpga_a6 fpga_a8
+0 0 4912 3684 1228 3684 4916 3692 48000 3784 223 16449 1 2
+0 1 4912 3684 1228 3684 4916 3692 40000 3784 267 16449 1 2
+0 2 4912 3684 1228 3684 4916 3692 34000 3784 314 16449 1 2
+0 3 4912 3684 1228 3684 4916 3692 25000 3784 427 16449 1 2
+1 0 2456 1842 614 1842 2460 1850 29000 1942 368 24771 1 2
+1 1 2456 1842 614 1842 2460 1850 24000 1942 445 24771 1 2
+1 2 2456 1842 614 1842 2460 1850 20000 1942 534 24771 1 2
+1 3 2456 1842 614 1842 2460 1850 16000 1942 668 24771 1 2
+2 0 1228 922 307 922 1232 930 26800 1022 399 25031 1 0
+2 1 1228 922 307 922 1232 930 24000 1022 445 25031 1 0
+2 2 1228 922 307 922 1232 930 20000 1022 534 25031 1 0
+2 3 1228 922 307 922 1232 930 16000 1022 668 25031 1 0

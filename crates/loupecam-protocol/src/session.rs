@@ -8,7 +8,7 @@
 use crate::flash::FactoryData;
 use crate::frame::SampleFormat;
 use crate::isp::{fpga, ColorMatrix, StatsWindow, ToneLut, WbGains};
-use crate::model::{Model, Resolution};
+use crate::model::{CameraProfile, Model, Resolution};
 use crate::request::{self as rq, ACK};
 use crate::sensor::ar1820::{self, reg, Gain, SizeMode};
 use crate::{Error, Result, Transport};
@@ -189,20 +189,25 @@ impl<T: Transport> Session<T> {
         let mut s = Session { t, key: rq::session_key(seed), model, pixel_rate_hz: ar1820::PIXEL_RATE_HZ, streaming: None };
         s.transfer_enable(true)?;
         s.t.delay(SENSOR_POWER_UP);
-        let sensor_id = s.read16(rq::READ_SENSOR_ID)?;
-        if sensor_id != model.sensor.chip_id() {
-            return Err(Error::UnexpectedResponse {
-                request: rq::READ,
-                detail: format!("sensor ID {sensor_id:#06x}, expected {:#06x} for {}", model.sensor.chip_id(), model.name),
-            });
-        }
+        let sensor_id = s.check_sensor_id()?;
         let _status = s.t.control_in(rq::STATUS, 0, 0, 1)?;
+        // Validate the MU1803 frame-trailer generation before using it.
+        let mu_fpga = if model.profile == CameraProfile::Mu1803 {
+            Some(s.check_mu1803_fpga()?)
+        } else {
+            None
+        };
         let factory = FactoryData::parse(&s.read_flash()?)?;
         let firmware_version = s.read_string(rq::FW_VERSION)?;
         let hardware_version = s.read_string(rq::HW_VERSION)?;
-        let fpga = s.read16(rq::READ_FPGA_VERSION)?;
-        s.write_sensor(reg::UNKNOWN_30B4, 0x0011)?;
-        let _ = s.t.control_in(rq::READ3, 0, 0x30b2, 3)?;
+        let fpga = match mu_fpga {
+            Some(fpga) => fpga,
+            None => s.read16(rq::READ_FPGA_VERSION)?,
+        };
+        if model.profile == CameraProfile::Mu1803Hs {
+            s.write_sensor(reg::UNKNOWN_30B4, 0x0011)?;
+            let _ = s.t.control_in(rq::READ3, 0, 0x30b2, 3)?;
+        }
         let info = DeviceInfo {
             model,
             serial: factory.serial.clone(),
@@ -226,10 +231,7 @@ impl<T: Transport> Session<T> {
         self.key = rq::session_key(seed);
         self.transfer_enable(true)?;
         self.t.delay(SENSOR_POWER_UP);
-        let id = self.read16(rq::READ_SENSOR_ID)?;
-        if id != self.model.sensor.chip_id() {
-            return Err(Error::UnexpectedResponse { request: rq::READ, detail: format!("sensor ID {id:#06x} after reseed") });
-        }
+        self.check_sensor_id()?;
         let _status = self.t.control_in(rq::STATUS, 0, 0, 1)?;
         Ok(())
     }
@@ -246,12 +248,29 @@ impl<T: Transport> Session<T> {
         self.streaming.as_ref().map(|a| &a.cfg)
     }
 
+    /// Check capabilities before stopping an existing stream or allocating USB I/O.
+    pub fn validate_config(&self, cfg: &StreamConfig) -> Result<()> {
+        if self.model.profile == CameraProfile::Mu1803 {
+            self.validate_mu1803_config(cfg)?;
+        }
+        Self::size_mode(cfg.size_index)?;
+        Ok(())
+    }
+
     /// Program the sensor and FPGA for `cfg` and start streaming. The caller must have
     /// bulk transfers ready on endpoint 0x81.
     pub fn start(&mut self, cfg: &StreamConfig) -> Result<StreamGeometry> {
+        self.validate_config(cfg)?;
         if self.streaming.is_some() {
             self.stop()?;
         }
+        match self.model.profile {
+            CameraProfile::Mu1803Hs => self.start_hs(cfg),
+            CameraProfile::Mu1803 => self.start_mu1803(cfg),
+        }
+    }
+
+    fn start_hs(&mut self, cfg: &StreamConfig) -> Result<StreamGeometry> {
         let size = Self::size_mode(cfg.size_index)?;
         let sixteen = cfg.pixel_mode.sixteen_bit();
 
@@ -323,6 +342,58 @@ impl<T: Transport> Session<T> {
         Ok(geom)
     }
 
+    fn start_mu1803(&mut self, cfg: &StreamConfig) -> Result<StreamGeometry> {
+        let size = Self::size_mode(cfg.size_index)?;
+        self.check_sensor_id()?;
+        self.write_fpga(0x40, 1)?;
+        let clock_mode = self.read_sensor(0x3064)?;
+        self.pixel_rate_hz = if clock_mode & 0x2000 == 0 { 534.0e6 } else { 267.0e6 };
+
+        self.write_sensor(reg::MODE_SELECT, 0)?;
+        self.hold(|s| {
+            for &(register, value) in ar1820::PLL {
+                s.write_sensor(register, value)?;
+            }
+            Ok(())
+        })?;
+        self.t.delay(std::time::Duration::from_millis(30));
+        self.write_sensor(reg::GROUPED_PARAMETER_HOLD, 0)?;
+        self.t.delay(std::time::Duration::from_millis(30));
+        self.write_sensor(reg::MODE_SELECT, 0)?;
+        for &(register, value) in ar1820::TUNING {
+            self.write_sensor(register, value)?;
+        }
+        self.write_fpga(fpga::SIZE_INDEX, size.fpga_size_index)?;
+        let resolution = self.program_mu1803_window(&size)?;
+        let line_length = self.line_length(cfg.size_index, cfg.pixel_mode, cfg.speed)?;
+        let frame_length = size.height + 100;
+        let lines = exposure_lines(cfg.exposure_us, line_length, self.pixel_rate_hz);
+        self.hold(|s| s.write_sensor(reg::LINE_LENGTH_PCK, line_length))?;
+        self.write_exposure_lines(frame_length, lines)?;
+        self.write_sensor(reg::READ_MODE, size.read_mode | if cfg.binning { ar1820::READ_MODE_BIN } else { 0 })?;
+        self.write_sensor(reg::RESET_REGISTER, 0x0010)?;
+        self.write_sensor(reg::DATA_PEDESTAL, 0)?;
+        self.write_sensor(reg::RESET_REGISTER, 0x001e)?;
+        self.t.delay(std::time::Duration::from_millis(30));
+        self.hold(|s| s.write_sensor(reg::LINE_LENGTH_PCK, line_length))?;
+        self.write_exposure_lines(frame_length, lines)?;
+        // The vendor reapplies exposure after starting its host image pipeline.
+        self.write_exposure_lines(frame_length, lines)?;
+        self.hold(|s| s.write_sensor(reg::GLOBAL_GAIN, cfg.gain.register()))?;
+        self.transfer_enable(true)?;
+
+        let geom = StreamGeometry {
+            resolution,
+            format: SampleFormat::U8,
+            line_length_pck: line_length,
+            frame_length_lines: frame_length,
+            pixel_rate_hz: self.pixel_rate_hz,
+            exposure_us: lines_to_us(lines, line_length, self.pixel_rate_hz),
+        };
+        self.streaming = Some(Active { cfg: cfg.clone(), geom });
+        Ok(geom)
+    }
+
     pub fn stop(&mut self) -> Result<()> {
         self.write_sensor(reg::MODE_SELECT, 0)?;
         self.transfer_enable(false)?;
@@ -351,10 +422,10 @@ impl<T: Transport> Session<T> {
 
     pub fn set_speed(&mut self, speed: u8) -> Result<StreamGeometry> {
         let a = self.active_mut()?;
-        a.cfg.speed = speed.min(3);
-        let size = Self::size_mode(a.cfg.size_index)?;
+        let (size_index, pixel_mode, speed) = (a.cfg.size_index, a.cfg.pixel_mode, speed.min(3));
+        let ll = self.line_length(size_index, pixel_mode, speed)?;
         let a = self.active_mut()?;
-        let ll = size.line_length(a.cfg.speed, a.cfg.pixel_mode.sixteen_bit());
+        a.cfg.speed = speed;
         a.geom.line_length_pck = ll;
         let (geom, us) = (a.geom, a.cfg.exposure_us);
         self.hold(|s| s.write_sensor(reg::LINE_LENGTH_PCK, ll))?;
@@ -374,27 +445,32 @@ impl<T: Transport> Session<T> {
     }
 
     pub fn set_test_pattern(&mut self, pattern: u8) -> Result<()> {
+        self.require_hs_isp()?;
         self.active_mut()?.cfg.test_pattern = pattern;
         self.write_fpga(fpga::TEST_PATTERN, pattern as u16)
     }
 
     /// Update ISP parameters (only meaningful in [`PixelMode::Processed8`]).
     pub fn set_isp(&mut self, isp: &IspConfig) -> Result<()> {
+        self.require_hs_isp()?;
         self.active_mut()?.cfg.isp = isp.clone();
         self.write_isp(isp)
     }
 
     pub fn set_wb(&mut self, wb: WbGains) -> Result<()> {
+        self.require_hs_isp()?;
         self.active_mut()?.cfg.isp.wb = wb;
         self.write_wb(wb)
     }
 
     pub fn set_ccm(&mut self, ccm: ColorMatrix) -> Result<()> {
+        self.require_hs_isp()?;
         self.active_mut()?.cfg.isp.ccm = ccm;
         self.write_ccm(&ccm)
     }
 
     pub fn set_lut(&mut self, lut: &ToneLut) -> Result<()> {
+        self.require_hs_isp()?;
         self.active_mut()?.cfg.isp.lut = lut.clone();
         self.write_lut(lut)
     }
@@ -402,6 +478,9 @@ impl<T: Transport> Session<T> {
     /// Change the ROI while streaming. The frame size changes, so the bulk reader must
     /// be told the new geometry (returned).
     pub fn set_roi(&mut self, roi: Option<Roi>) -> Result<StreamGeometry> {
+        if self.model.profile == CameraProfile::Mu1803 {
+            return Err(Error::Unsupported("MU1803 hardware ROI has not been validated".into()));
+        }
         let a = self.active_mut()?;
         a.cfg.roi = roi;
         let cfg = a.cfg.clone();
@@ -422,23 +501,48 @@ impl<T: Transport> Session<T> {
 
     /// Raw access for experimentation: write a sensor register.
     pub fn write_sensor(&mut self, register: u16, value: u16) -> Result<()> {
-        let r = self.t.control_in(rq::WRITE_SENSOR, value ^ self.key, register ^ self.key, 1)?;
-        expect_ack(rq::WRITE_SENSOR, &r).map_err(|e| context(e, format!("sensor register {register:#06x} = {value:#06x}")))
+        let request = match self.model.profile {
+            CameraProfile::Mu1803Hs => rq::WRITE_SENSOR,
+            CameraProfile::Mu1803 => rq::mu1803::WRITE_SENSOR,
+        };
+        let r = self.t.control_in(request, value ^ self.key, register ^ self.key, 1)?;
+        expect_ack(request, &r).map_err(|e| context(e, format!("sensor register {register:#06x} = {value:#06x}")))
     }
 
     /// Raw access for experimentation: write an FPGA register.
     pub fn write_fpga(&mut self, register: u8, value: u16) -> Result<()> {
+        let request = match self.model.profile {
+            CameraProfile::Mu1803Hs => rq::WRITE_FPGA,
+            CameraProfile::Mu1803 => rq::mu1803::WRITE_FPGA,
+        };
         let index = (register as u16) << 8;
-        let r = self.t.control_in(rq::WRITE_FPGA, value ^ self.key, index ^ self.key, 1)?;
-        expect_ack(rq::WRITE_FPGA, &r).map_err(|e| context(e, format!("FPGA register {register:#04x} = {value:#06x}")))
+        let r = self.t.control_in(request, value ^ self.key, index ^ self.key, 1)?;
+        expect_ack(request, &r).map_err(|e| context(e, format!("FPGA register {register:#04x} = {value:#06x}")))
     }
 
-    /// Raw access for experimentation: scrambled 16-bit read.
+    /// Raw 16-bit firmware/FPGA read. HS reads are scrambled; MU1803 reads are plain.
     pub fn read16(&mut self, (value, index): (u16, u16)) -> Result<u16> {
-        let r = self.t.control_in(rq::READ, value ^ self.key, index ^ self.key, 2)?;
+        let (request, key) = match self.model.profile {
+            CameraProfile::Mu1803Hs => (rq::READ, self.key),
+            CameraProfile::Mu1803 => (rq::mu1803::READ_FPGA, 0),
+        };
+        let r = self.t.control_in(request, value ^ key, index ^ key, 2)?;
         match r[..] {
             [hi, lo] => Ok(u16::from_be_bytes([hi, lo])),
-            _ => Err(Error::UnexpectedResponse { request: rq::READ, detail: format!("{} bytes", r.len()) }),
+            _ => Err(Error::UnexpectedResponse { request, detail: format!("{} bytes", r.len()) }),
+        }
+    }
+
+    /// Read a native sensor register and require the trailing I²C acknowledgement.
+    pub fn read_sensor(&mut self, register: u16) -> Result<u16> {
+        let request = match self.model.profile {
+            CameraProfile::Mu1803Hs => rq::READ3,
+            CameraProfile::Mu1803 => rq::mu1803::READ_SENSOR,
+        };
+        let r = self.t.control_in(request, 0, register, 3)?;
+        match r[..] {
+            [hi, lo, ACK] => Ok(u16::from_be_bytes([hi, lo])),
+            _ => Err(Error::UnexpectedResponse { request, detail: format!("sensor register {register:#06x}: expected two bytes and ack 08, got {r:02x?}") }),
         }
     }
 
@@ -451,6 +555,60 @@ impl<T: Transport> Session<T> {
     }
 
     // --- internals ---
+
+    fn check_sensor_id(&mut self) -> Result<u16> {
+        let (id, expected, request) = match self.model.profile {
+            CameraProfile::Mu1803Hs => (self.read16(rq::READ_SENSOR_ID)?, self.model.sensor.chip_id(), rq::READ),
+            CameraProfile::Mu1803 => (self.read_sensor(0)?, rq::mu1803::SENSOR_ID, rq::mu1803::READ_SENSOR),
+        };
+        if id != expected {
+            return Err(Error::UnexpectedResponse {
+                request,
+                detail: format!("sensor ID {id:#06x}, expected {expected:#06x} for {}", self.model.name),
+            });
+        }
+        Ok(id)
+    }
+
+    fn check_mu1803_fpga(&mut self) -> Result<u16> {
+        let fpga = self.read16(rq::READ_FPGA_VERSION)?;
+        if !(0x0501..0x1000).contains(&fpga) {
+            return Err(Error::Unsupported(format!("MU1803 FPGA version {fpga:#06x}; only the 5.1–15.x frame format is supported")));
+        }
+        Ok(fpga)
+    }
+
+    fn validate_mu1803_config(&self, cfg: &StreamConfig) -> Result<()> {
+        if cfg.pixel_mode != PixelMode::Raw8 {
+            return Err(Error::Unsupported("MU1803 supports RAW8 only".into()));
+        }
+        if cfg.roi.is_some() {
+            return Err(Error::Unsupported("MU1803 hardware ROI has not been validated".into()));
+        }
+        if cfg.test_pattern != 0 {
+            return Err(Error::Unsupported("MU1803 FPGA test patterns have not been validated".into()));
+        }
+        Ok(())
+    }
+
+    fn require_hs_isp(&self) -> Result<()> {
+        if self.model.profile == CameraProfile::Mu1803 {
+            return Err(Error::Unsupported("MU1803 hardware ISP is not supported; use host image processing".into()));
+        }
+        Ok(())
+    }
+
+    fn line_length(&self, size_index: usize, pixel_mode: PixelMode, speed: u8) -> Result<u16> {
+        let size = Self::size_mode(size_index)?;
+        Ok(match self.model.profile {
+            CameraProfile::Mu1803Hs => size.line_length(speed, pixel_mode.sixteen_bit()),
+            CameraProfile::Mu1803 => {
+                let speed = speed.min(3) as usize;
+                let scale = if self.pixel_rate_hz == 534.0e6 { 2 } else { 1 };
+                ar1820::MU1803_LINE_LENGTHS[size_index][speed] * scale
+            }
+        })
+    }
 
     fn active_mut(&mut self) -> Result<&mut Active> {
         self.streaming
@@ -483,6 +641,23 @@ impl<T: Transport> Session<T> {
             s.write_fpga(fpga::UNKNOWN_A8, 2)
         })?;
         Ok((Resolution::new(r.width as u32, r.height as u32), r.out_height))
+    }
+
+    fn program_mu1803_window(&mut self, size: &SizeMode) -> Result<Resolution> {
+        let r = ar1820::roi_window(size, 0, 0, size.width, size.height)?;
+        self.write_fpga(fpga::WIDTH_DIV4, r.width / 4)?;
+        self.write_fpga(fpga::HEIGHT, r.height)?;
+        self.write_fpga(fpga::UNKNOWN_A6, 1)?;
+        self.write_fpga(fpga::UNKNOWN_A8, if size.fpga_size_index == 2 { 0 } else { 2 })?;
+        self.hold(|s| {
+            s.write_sensor(reg::X_ADDR_START, r.x_start)?;
+            s.write_sensor(reg::X_ADDR_END, r.x_end)?;
+            s.write_sensor(reg::Y_ADDR_START, r.y_start)?;
+            s.write_sensor(reg::Y_ADDR_END, r.y_end)?;
+            s.write_sensor(reg::X_OUTPUT_SIZE, r.out_width)?;
+            s.write_sensor(reg::Y_OUTPUT_SIZE, r.out_height)
+        })?;
+        Ok(Resolution::new(r.width as u32, r.height as u32))
     }
 
     fn write_exposure_lines(&mut self, frame_length: u16, lines: u16) -> Result<()> {

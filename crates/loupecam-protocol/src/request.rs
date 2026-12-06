@@ -44,7 +44,21 @@ pub const READ_SENSOR_ID: (u16, u16) = (0x0000, 0xffff);
 /// Plain (unscrambled) [`READ`] address of the FPGA version.
 pub const READ_FPGA_VERSION: (u16, u16) = (0x0000, 0xfeff);
 
-/// Requests whose `wValue` and `wIndex` are XORed with the session key.
+/// The MU1803 board predates the HS request layout. Reads are not scrambled;
+/// sensor and FPGA writes use the same session key as the HS board.
+pub mod mu1803 {
+    /// Plain sensor read: wValue = 0, wIndex = register, two big-endian bytes + ack.
+    pub const READ_SENSOR: u8 = 0x0a;
+    pub const WRITE_SENSOR: u8 = 0x0b;
+    /// Plain FPGA read: two big-endian bytes, without an acknowledgement byte.
+    pub const READ_FPGA: u8 = 0x0c;
+    pub const WRITE_FPGA: u8 = 0x0d;
+    /// Native register zero of the AR1820 on the MU1803 board.
+    pub const SENSOR_ID: u16 = 0x0050;
+}
+
+/// HS requests whose `wValue` and `wIndex` are XORed with the session key.
+/// MU1803 reads are plain; only its sensor and FPGA writes are scrambled.
 pub fn is_scrambled(request: u8) -> bool {
     matches!(request, READ | WRITE_FPGA | WRITE_SENSOR)
 }
