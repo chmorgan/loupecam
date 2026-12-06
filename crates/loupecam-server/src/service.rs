@@ -7,7 +7,7 @@
 
 use crate::calibration::Calibration;
 use crate::calibration::analysis::Measurement;
-use crate::settings::{Settings, WbMode};
+use crate::settings::{Settings, WbMode, hardware_roi_supported};
 use loupecam::{AnyCamera, FrameReceiver, Gain, Model, RawFrame, RecvError, StreamConfig};
 use loupecam_isp::auto::{AutoExposure, Exposure, grey_world};
 use loupecam_isp::stats::{self, Rect};
@@ -41,6 +41,7 @@ pub struct DeviceSummary {
     pub resolutions: Vec<[u32; 2]>,
     pub pixel_size_um: f32,
     pub max_bit_depth: u8,
+    pub hardware_roi: bool,
     pub max_gain: f32,
 }
 
@@ -314,6 +315,7 @@ impl Actor {
             resolutions: i.model.resolutions.iter().map(|r| [r.width, r.height]).collect(),
             pixel_size_um: i.model.pixel_size_um,
             max_bit_depth: i.model.max_bit_depth,
+            hardware_roi: hardware_roi_supported(i.model),
             max_gain: Gain::max_multiplier(),
         });
         tracing::info!(serial = %i.serial, "camera connected and streaming");
