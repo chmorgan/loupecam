@@ -98,6 +98,21 @@ sudo cp packaging/linux/99-loupecam.rules /etc/udev/rules.d/
 sudo udevadm control --reload && sudo udevadm trigger
 ```
 
+### Local CI
+
+Run the CI workflow with [act](https://nektosact.com/), Docker, and runner images
+configured for the workflow's Linux platforms:
+
+```sh
+act pull_request -W .github/workflows/ci.yml
+```
+
+On macOS, add `-P macos-latest=-self-hosted` to run macOS jobs natively. You can
+also put that flag in your personal `~/.actrc`.
+
+Unmapped platforms are skipped. A successful exit therefore does not establish
+that the full CI matrix passed; check which jobs actually ran.
+
 ## The `loupecam` command
 
 | Command | |
