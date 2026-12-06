@@ -3,7 +3,8 @@
 //! Clients change settings with JSON merge patches (RFC 7396): send only the fields to
 //! change, `null` to clear an optional one.
 
-use loupecam::{Gain, PixelMode, Roi, StreamConfig};
+use loupecam::{Gain, Model, PixelMode, Roi, StreamConfig};
+use loupecam::protocol::model::CameraProfile;
 use loupecam_isp::tone::{ToneCurve, Transfer};
 use loupecam_isp::{Demosaic, DevelopParams, Orientation, Rotation};
 use serde::{Deserialize, Serialize};
@@ -372,6 +373,11 @@ pub enum SettingsError {
     Invalid(String),
 }
 
+/// Whether this camera has a supported sensor-side crop implementation.
+pub fn hardware_roi_supported(model: &Model) -> bool {
+    model.profile == CameraProfile::Mu1803Hs
+}
+
 impl Settings {
     /// Apply an RFC 7396 JSON merge patch, returning the validated result.
     pub fn patched(&self, patch: &serde_json::Value) -> Result<Settings, SettingsError> {
@@ -414,6 +420,30 @@ impl Settings {
         }
         if !(0.1..=86_400.0).contains(&r.timelapse_interval_s) {
             return bad("record timelapseIntervalS must be 0.1..=86400".into());
+        }
+        Ok(())
+    }
+
+    /// Validate camera-dependent settings before changing the active stream.
+    pub fn validate_for_model(&self, model: &Model) -> Result<(), SettingsError> {
+        self.validate()?;
+        let bad = |message: String| Err(SettingsError::Invalid(message));
+        if self.bit_depth > model.max_bit_depth {
+            return bad(format!("{} supports up to {}-bit capture", model.name, model.max_bit_depth));
+        }
+        let Some(resolution) = model.resolutions.get(self.size_index) else {
+            return bad(format!("resolution index {} is not available on {}", self.size_index, model.name));
+        };
+        if let Some(roi) = self.roi {
+            if !hardware_roi_supported(model) {
+                return bad(format!("hardware ROI is not supported on {}", model.name));
+            }
+            if roi.width < 16 || roi.height < 16
+                || u32::from(roi.x) + u32::from(roi.width) > resolution.width
+                || u32::from(roi.y) + u32::from(roi.height) > resolution.height
+            {
+                return bad("ROI does not fit the selected resolution".into());
+            }
         }
         Ok(())
     }
@@ -531,6 +561,7 @@ fn merge(target: &mut serde_json::Value, patch: &serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loupecam::protocol::model::{MU1803, MU1803_HS};
     use serde_json::json;
 
     #[test]
@@ -547,5 +578,21 @@ mod tests {
         let j = serde_json::to_value(&s).unwrap();
         assert_eq!(j["antiFlicker"], "off");
         assert_eq!(j["tone"]["curve"], "srgb");
+    }
+
+    #[test]
+    fn unsupported_connected_settings_are_rejected() {
+        let mut settings = Settings { bit_depth: 8, ..Settings::default() };
+        settings.validate_for_model(&MU1803).unwrap();
+        settings.bit_depth = 12;
+        assert!(settings.validate_for_model(&MU1803).is_err());
+        settings.bit_depth = 8;
+        settings.roi = Some(RoiSetting { x: 0, y: 0, width: 100, height: 100 });
+        assert!(settings.validate_for_model(&MU1803).is_err());
+        settings.validate_for_model(&MU1803_HS).unwrap();
+
+        settings.roi = None;
+        settings.size_index = MU1803.resolutions.len();
+        assert!(settings.validate_for_model(&MU1803).is_err());
     }
 }

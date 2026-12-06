@@ -464,6 +464,9 @@ impl Actor {
 
     /// Make `next` the active settings, reprogramming the camera as needed.
     fn apply(&mut self, next: Settings) -> Result<(), String> {
+        if let Some(live) = &self.live {
+            next.validate_for_model(live.cam.model()).map_err(|e| e.to_string())?;
+        }
         let gains = self.gains();
         let prev = std::mem::replace(&mut self.settings, next.clone());
         self.state_dirty = true;
