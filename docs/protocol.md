@@ -11,6 +11,9 @@ them transfer for transfer.
 
 ## Device
 
+The tables below describe the MU1803-HS. The older MU1803 uses a different request
+map and board configuration; see [MU1803 on USB 3 and USB 2](#mu1803-on-usb-3-and-usb-2).
+
 | | |
 | --- | --- |
 | USB IDs | `0547:1142` (MU1803-HS) |
@@ -151,3 +154,82 @@ and the host demosaics.
   visible effect. The sensor's own test pattern (`0x0600`) works.
 - Factory defect-map format.
 - Optical calibration of the analog gain stages.
+
+## MU1803 on USB 3 and USB 2
+
+The MU1803 (`0547:3018` on USB 3, `0547:4018` on USB 2) is a separate board profile,
+not an alias for the HS model.
+It was traced using AmLite's Amcam 53 SDK and ToupLite's Toupcam 62 SDK on a camera
+with firmware `3.5.5.20210708`, hardware `3.0`, and FPGA `5.2`. On USB 3, both SDKs
+produced the same 59-transfer RAW8 startup sequence. Sanitized control fixtures live in
+`crates/loupecam-protocol/tests/fixtures/mu1803_*`; vendor binaries, serial numbers,
+factory data and specimen images are not part of those fixtures.
+
+| Operation | Request | Address/data |
+| --- | --- | --- |
+| Sensor read | IN `0x0a`, 3 bytes | Plain `wValue=0`, `wIndex=register`; two big-endian data bytes followed by `08` |
+| Sensor write | IN `0x0b`, 1 byte | Scrambled value/register, returns `08` |
+| FPGA read | IN `0x0c`, 2 bytes | Plain `wValue=0`, `wIndex=address` |
+| FPGA write | IN `0x0d`, 1 byte | Scrambled value/`register << 8`, returns `08` |
+
+Session seed and transfer enable/disable requests are unchanged. Only the writes
+above use the rotated-seed XOR key. The sensor readiness read at register `0x0000`
+returns `00 50 08`; FPGA address `0xfeff` returns `05 02`. The HS synthetic sensor-ID
+read is not valid for this profile.
+
+On USB 3, the sensor PLL, analog tuning and output windows match the existing
+AR1820 tables. USB 2 changes the PLL pre-divider (`0x0304`) from 6 to 24.
+The board first receives FPGA `0x40=1`. Its crop controls use `0xa6=1`, and `0xa8=0`
+for quarter resolution or `2` otherwise. Startup includes 30 ms settling delays
+after the PLL and sensor enable; there are no hardware ISP LUT/matrix uploads.
+
+| Image size | USB 3 base line lengths at speed 0…3 |
+| --- | --- |
+| 4912 × 3684 | 24000, 20000, 17000, 12500 |
+| 2456 × 1842 | 14500, 12000, 10000, 8000 |
+| 1228 × 922 | 13400, 12000, 10000, 8000 |
+
+Sensor register `0x3064` selects timing: if bit 5 of its first byte is clear, double
+these lengths and use 534 MHz; otherwise use the base lengths and 267 MHz. The
+tested camera returns `58 40 08`, so quarter resolution at speed 0 uses 26800 clocks
+and a 20 ms exposure uses 399 lines. Frame length is image height + 100. Geometry
+carries the effective pixel rate so exposure and maximum-FPS calculations agree.
+
+USB 2 uses one quarter of the corresponding pixel rate (133.5 or 66.75 MHz) and
+the following line lengths, without doubling. These branches are present in the
+Amcam 53 driver; the USB command dialect, window programming and endpoint stay
+the same as USB 3. Full-resolution speed 0 delivered frames at about 0.88 fps on
+the tested camera using this path.
+
+| Image size | USB 2 line lengths at speed 0…3 |
+| --- | --- |
+| 4912 × 3684 | 40000, 30000, 25000, 20000 |
+| 2456 × 1842 | 20000, 18000, 14000, 10000 |
+| 1228 × 922 | 10000, 8000, 7000, 5650 |
+
+Toupcam 62 changed USB 2 to use the faster PLL with scaled line lengths. Its
+full-resolution speed-0 path truncates `24000 × 3.2` to 16 bits before limiting
+and doubling it, producing 22528 clocks. That configuration delivered no frames
+in a 12-second capture. LoupeCam uses the working Amcam 53 USB 2 clock and timing
+tables instead of reproducing that overflow.
+
+Native full-resolution sensor colour bars (`0x0600=2`) decode as GRBG and match
+the vendor's RGB output. A fading pattern (`0x0600=3`) matches the vendor's RAW
+buffer without a flip, while its RGB output is vertically flipped. LoupeCam
+therefore uses GRBG for raw pixels and flips the developed image vertically.
+The SDK's reported RAW fourcc alone does not describe these processing steps.
+
+Modern FPGA versions (`0x0501` through `0x0fff`) append the 52-byte trailer; older
+variants are rejected. The vendor uses 128 KiB bulk reads. A captured quarter frame
+was 1132268 bytes: 1228 × 922 samples plus 52 trailer bytes. An initial short status
+packet is discarded by the normal frame assembler.
+
+This profile supports RAW8 and host-side image processing. The HS 12-bit transport,
+FPGA ISP controls, hardware ROI and FPGA test-pattern controls are rejected.
+
+Hardware validation on Apple silicon macOS covered all three resolutions and all
+four speeds on both USB modes, with no transfer errors or sequence gaps. The
+fastest quarter-resolution streams measured about 32.6 fps on USB 3 and 23.1 fps
+on USB 2. Live exposure/gain/speed/binning changes, resolution restarts, preview
+and full-resolution still capture were also exercised. The alternate 267/66.75
+MHz clock branch is covered by protocol tests, but was not observed on this unit.
