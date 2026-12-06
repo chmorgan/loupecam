@@ -155,6 +155,7 @@ impl Camera {
                 Ok(rx)
             }
             Err(e) => {
+                self.needs_reseed = true;
                 reader.shutdown();
                 Err(e.into())
             }

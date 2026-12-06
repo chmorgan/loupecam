@@ -571,6 +571,47 @@ fn failed_reseed_disables_transfers_and_allows_a_fresh_seed_to_recover() {
 }
 
 #[test]
+fn startup_failure_requires_a_fresh_seed_before_a_successful_retry() {
+    for model in [&MU1803, &MU1803_USB2] {
+        let mut session = opened_model(model);
+        let cfg = captured_config(2, 0);
+        session.transport().reject_sensor_writes = true;
+        assert!(matches!(
+            session.start(&cfg),
+            Err(Error::UnexpectedResponse { request: 0x0b, .. })
+        ));
+        assert_disabled(session.transport());
+        assert_eq!(
+            session.transport().log.last().unwrap(),
+            "in  17 0000 0000 2"
+        );
+        assert!(session.config().is_none());
+        assert!(session.geometry().is_none());
+
+        // Successful cleanup invalidates the old scrambling session. Clearing
+        // the injected failure alone must not make a second start succeed.
+        session.transport().reject_sensor_writes = false;
+        session.transport().clear();
+        assert!(matches!(
+            session.start(&cfg),
+            Err(Error::UnexpectedResponse { request: 0x0d, .. })
+        ));
+        assert_disabled(session.transport());
+        assert!(session.config().is_none());
+        assert!(session.geometry().is_none());
+
+        session.transport().clear();
+        session.reseed(0xee4e).unwrap();
+        let geom = session.start(&cfg).unwrap();
+        assert_eq!(session.transport().log[0], "in  16 ee4e 0000 2");
+        assert!(session.transport().transfers_enabled);
+        assert!(session.transport().seed_valid);
+        assert_eq!(session.config(), Some(&cfg));
+        assert_eq!(session.geometry(), Some(geom));
+    }
+}
+
+#[test]
 fn unsupported_configurations_are_rejected_before_any_io_even_while_streaming() {
     let valid = captured_config(2, 0);
     let mut invalid = vec![

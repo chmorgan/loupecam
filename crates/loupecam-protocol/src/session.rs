@@ -278,10 +278,14 @@ impl<T: Transport> Session<T> {
         if self.streaming.is_some() {
             self.stop()?;
         }
-        match self.model.profile {
+        let result = match self.model.profile {
             CameraProfile::Mu1803Hs => self.start_hs(cfg),
             CameraProfile::Mu1803 => self.start_mu1803(cfg),
+        };
+        if result.is_err() {
+            let _ = self.stop();
         }
+        result
     }
 
     fn start_hs(&mut self, cfg: &StreamConfig) -> Result<StreamGeometry> {
