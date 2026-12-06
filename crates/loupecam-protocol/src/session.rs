@@ -8,7 +8,7 @@
 use crate::flash::FactoryData;
 use crate::frame::SampleFormat;
 use crate::isp::{fpga, ColorMatrix, StatsWindow, ToneLut, WbGains};
-use crate::model::{CameraProfile, Model, Resolution};
+use crate::model::{CameraProfile, Model, Resolution, UsbMode};
 use crate::request::{self as rq, ACK};
 use crate::sensor::ar1820::{self, reg, Gain, SizeMode};
 use crate::{Error, Result, Transport};
@@ -348,10 +348,18 @@ impl<T: Transport> Session<T> {
         self.write_fpga(0x40, 1)?;
         let clock_mode = self.read_sensor(0x3064)?;
         self.pixel_rate_hz = if clock_mode & 0x2000 == 0 { 534.0e6 } else { 267.0e6 };
+        if self.model.usb_mode == UsbMode::HighSpeed {
+            self.pixel_rate_hz /= 4.0;
+        }
 
         self.write_sensor(reg::MODE_SELECT, 0)?;
         self.hold(|s| {
             for &(register, value) in ar1820::PLL {
+                let value = if register == reg::PRE_PLL_CLK_DIV && s.model.usb_mode == UsbMode::HighSpeed {
+                    ar1820::MU1803_USB2_PRE_PLL_CLK_DIV
+                } else {
+                    value
+                };
                 s.write_sensor(register, value)?;
             }
             Ok(())
@@ -604,8 +612,13 @@ impl<T: Transport> Session<T> {
             CameraProfile::Mu1803Hs => size.line_length(speed, pixel_mode.sixteen_bit()),
             CameraProfile::Mu1803 => {
                 let speed = speed.min(3) as usize;
-                let scale = if self.pixel_rate_hz == 534.0e6 { 2 } else { 1 };
-                ar1820::MU1803_LINE_LENGTHS[size_index][speed] * scale
+                match self.model.usb_mode {
+                    UsbMode::SuperSpeed => {
+                        let scale = if self.pixel_rate_hz == 534.0e6 { 2 } else { 1 };
+                        ar1820::MU1803_LINE_LENGTHS[size_index][speed] * scale
+                    }
+                    UsbMode::HighSpeed => ar1820::MU1803_USB2_LINE_LENGTHS[size_index][speed],
+                }
             }
         })
     }

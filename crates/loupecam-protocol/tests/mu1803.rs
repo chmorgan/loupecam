@@ -6,7 +6,7 @@
 use loupecam_protocol::frame::SampleFormat;
 use loupecam_protocol::isp::{ColorMatrix, ToneLut, WbGains};
 use loupecam_protocol::model::{
-    self, BayerPattern, CameraProfile, ColorFilter, Model, MU1803,
+    self, BayerPattern, CameraProfile, ColorFilter, Model, UsbMode, MU1803, MU1803_USB2,
 };
 use loupecam_protocol::sensor::ar1820::Gain;
 use loupecam_protocol::session::{PixelMode, Roi};
@@ -129,19 +129,27 @@ fn captured_config(size: usize, speed: u8) -> StreamConfig {
 }
 
 #[test]
-fn usb3_mu1803_uses_its_native_protocol_and_verified_raw_layout() {
+fn usb2_and_usb3_mu1803_share_the_native_protocol_with_distinct_timing_modes() {
     let model = model::find(0x0547, 0x3018).unwrap();
     assert_eq!(model.name, "MU1803");
     assert_eq!(model.profile, CameraProfile::Mu1803);
+    assert_eq!(model.usb_mode, UsbMode::SuperSpeed);
     assert_eq!(model.max_bit_depth, 8);
     assert_eq!(
         model::find(0x0547, 0x1142).unwrap().profile,
         CameraProfile::Mu1803Hs
     );
+    let usb2 = model::find(0x0547, 0x4018).unwrap();
+    assert_eq!(usb2.profile, CameraProfile::Mu1803);
+    assert_eq!(usb2.usb_mode, UsbMode::HighSpeed);
+    assert_eq!(usb2.max_bit_depth, 8);
+    assert_eq!(usb2.resolutions, model.resolutions);
+    assert_eq!(usb2, &MU1803_USB2);
     // Native sensor color bars and vendor RGB/RAW comparisons establish these
     // independently of the HS model's RGGB layout.
     assert_eq!(model.color, ColorFilter::Bayer(BayerPattern::Grbg));
-    assert!(model.rows_bottom_up);
+    assert_eq!(usb2.color, model.color);
+    assert!(model.rows_bottom_up && usb2.rows_bottom_up);
 }
 
 #[test]
@@ -200,7 +208,7 @@ fn startup_matches_both_vendor_sdks_at_1228x922_speed0() {
 
 #[test]
 fn startup_preserves_sensor_settling_delays_at_the_captured_transfer_boundaries() {
-    for model in [&MU1803] {
+    for model in [&MU1803, &MU1803_USB2] {
         let mut session = opened_model(model);
         session.start(&captured_config(2, 0)).unwrap();
         let mock = session.transport();
@@ -221,9 +229,112 @@ fn startup_preserves_sensor_settling_delays_at_the_captured_transfer_boundaries(
 }
 
 #[test]
+fn usb2_startup_matches_the_working_amcam_sdk_capture() {
+    let mut session = opened_model(&MU1803_USB2);
+    let geom = session.start(&captured_config(2, 0)).unwrap();
+    // Amcam SDK53 delivered five valid frames with this complete control sequence.
+    let want = fixture("mu1803_usb2_start_raw8_1228x922_speed0");
+    assert_eq!(want.len(), 59);
+    assert_eq!(session.transport().log, want);
+    assert_eq!((geom.resolution.width, geom.resolution.height), (1228, 922));
+    assert_eq!(geom.format, SampleFormat::U8);
+    assert_eq!(geom.pixel_rate_hz, 133_500_000.0);
+    assert_eq!(geom.line_length_pck, 10_000);
+    assert_eq!(geom.frame_length_lines, 1022);
+    assert_eq!(geom.exposure_lines(20_000), 267);
+    assert!((geom.exposure_us - 20_000.0).abs() < 1e-6);
+}
+
+#[test]
+fn usb2_timing_matches_static_sdk_tables_for_both_sensor_clock_modes() {
+    // Independently decoded SDK53 USB2 line-length table, with 20 ms exposure
+    // rounded to sensor lines at 133.5 MHz / 66.75 MHz respectively. USB2 never
+    // applies the line-length doubling used by the USB3 534 MHz clock branch.
+    let timings = [
+        (0, 0, 40_000, 3784, 67, 33),
+        (0, 1, 30_000, 3784, 89, 45),
+        (0, 2, 25_000, 3784, 107, 53),
+        (0, 3, 20_000, 3784, 134, 67),
+        (1, 0, 20_000, 1942, 134, 67),
+        (1, 1, 18_000, 1942, 148, 74),
+        (1, 2, 14_000, 1942, 191, 95),
+        (1, 3, 10_000, 1942, 267, 134),
+        (2, 0, 10_000, 1022, 267, 134),
+        (2, 1, 8_000, 1022, 334, 167),
+        (2, 2, 7_000, 1022, 381, 191),
+        (2, 3, 5_650, 1022, 473, 236),
+    ];
+    for (size, speed, ll, fl, fast_lines, slow_lines) in timings {
+        for (clock_byte, clock_hz, lines) in [
+            (0x58, 133_500_000.0, fast_lines),
+            (0x78, 66_750_000.0, slow_lines),
+        ] {
+            let mut mock = Mock::new();
+            mock.clock_reply = vec![clock_byte, 0x40, 0x08];
+            let (mut session, _) = Session::open(mock, &MU1803_USB2, 0x5ee0).unwrap();
+            session.transport().clear();
+            let geom = session.start(&captured_config(size, speed)).unwrap();
+            assert_eq!(geom.pixel_rate_hz, clock_hz);
+            assert_eq!(
+                geom.line_length_pck, ll,
+                "size {size}, speed {speed}, clock {clock_hz}"
+            );
+            assert_eq!(geom.frame_length_lines, fl);
+            assert_eq!(geom.exposure_lines(20_000), lines);
+            assert!(
+                (geom.exposure_us - f64::from(lines) * f64::from(ll) / clock_hz * 1e6).abs() < 1e-6
+            );
+            let log = &session.transport().log;
+            assert!(log.contains(&"in  0b 0018 0304 1".to_owned()));
+            for (register, value, count) in [(0x0342, ll, 2), (0x0340, fl, 3), (0x3012, lines, 3)] {
+                let writes: Vec<_> = log
+                    .iter()
+                    .filter(|line| {
+                        line.starts_with("in  0b ") && line.ends_with(&format!(" {register:04x} 1"))
+                    })
+                    .collect();
+                assert_eq!(writes.len(), count);
+                assert!(writes
+                    .iter()
+                    .all(|line| **line == format!("in  0b {value:04x} {register:04x} 1")));
+            }
+        }
+    }
+}
+
+#[test]
+fn usb2_speed_and_exposure_updates_keep_the_usb2_clock_and_line_lengths() {
+    let mut session = opened_model(&MU1803_USB2);
+    session.start(&captured_config(2, 0)).unwrap();
+    session.transport().clear();
+    let geom = session.set_speed(3).unwrap();
+    assert_eq!(geom.pixel_rate_hz, 133_500_000.0);
+    assert_eq!(geom.line_length_pck, 5650);
+    assert_eq!(geom.exposure_lines(20_000), 473);
+    assert_eq!(
+        session.transport().log,
+        [
+            "in  0b 0100 0104 1",
+            "in  0b 1612 0342 1",
+            "in  0b 0000 0104 1",
+            "in  0b 03fe 0340 1",
+            "in  0b 01d9 3012 1",
+        ]
+    );
+    session.transport().clear();
+    let us = session.set_exposure(5_000).unwrap();
+    assert_eq!(
+        session.transport().log,
+        ["in  0b 03fe 0340 1", "in  0b 0076 3012 1"]
+    );
+    assert!((us - 118.0 * 5650.0 / 133.5).abs() < 1e-6);
+}
+
+#[test]
 fn all_captured_sizes_and_speeds_program_the_vendor_geometry() {
     for (model, name) in [
         (&MU1803, "mu1803_timing"),
+        (&MU1803_USB2, "mu1803_usb2_timing"),
     ] {
         let rows = fixture(name);
         assert_eq!(rows.len(), 12);
@@ -339,7 +450,7 @@ fn unsupported_configurations_are_rejected_before_any_io_even_while_streaming() 
     let mut pattern = valid.clone();
     pattern.test_pattern = 2;
     invalid.push(pattern);
-    for (model, active) in [&MU1803]
+    for (model, active) in [&MU1803, &MU1803_USB2]
         .into_iter()
         .flat_map(|model| [false, true].map(|active| (model, active)))
     {
@@ -358,7 +469,7 @@ fn unsupported_configurations_are_rejected_before_any_io_even_while_streaming() 
 
 #[test]
 fn unsupported_hardware_isp_and_roi_controls_leave_the_active_stream_untouched() {
-    for model in [&MU1803] {
+    for model in [&MU1803, &MU1803_USB2] {
         let mut session = opened_model(model);
         let cfg = captured_config(2, 0);
         session.start(&cfg).unwrap();

@@ -1,0 +1,66 @@
+# Amcam SDK 53 vendor-log capture, macOS x86_64: MU1803 USB2 (0547:4018), firmware 3.5.5.20210708, FPGA 5.2.
+# Physical USB2 at 480 Mb/s; all 59 startup requests match the independently decoded SDK 53 static expectation.
+# Raw8 1228x922, speed 0, 20000 us, SDK gain 100 (sensor register 0x1609); five valid frames delivered.
+# PLL divider 24, line length 10000, frame length 1022, exposure 267 lines; effective pixel clock 133500000 Hz.
+# Vendor log prints plain request/index/value; reordered here to request/value/index, with verified return lengths.
+# Source is the vendor log plus completed frame capture, not an interposed USB trace.
+# Only register requests are retained; no device identity, factory data or image payloads.
+in  0a 0000 0000 3
+in  0d 0001 4000 1
+in  0a 0000 3064 3
+in  0b 0000 0100 1
+in  0b 0100 0104 1
+in  0b 0018 0304 1
+in  0b 0064 0306 1
+in  0b 0001 0302 1
+in  0b 0006 0300 1
+in  0b 0001 030a 1
+in  0b 000c 0308 1
+in  0b 0000 0104 1
+in  0b 0000 0104 1
+in  0b 0000 0100 1
+in  0b 000b 31be 1
+in  0b 0304 31ae 1
+in  0b 8002 31c6 1
+in  0b 06db 31c0 1
+in  0b 0c0c 0112 1
+in  0b 0001 3f3c 1
+in  0b 449d 3ed2 1
+in  0b 0741 31e0 1
+in  0b 1000 31e6 1
+in  0b 40e0 3ede 1
+in  0b 0001 30b4 1
+in  0b 0011 30b4 1
+in  0d 0002 2000 1
+in  0d 0133 a200 1
+in  0d 039a a400 1
+in  0d 0001 a600 1
+in  0d 0000 a800 1
+in  0b 0100 0104 1
+in  0b 0000 0344 1
+in  0b 1339 0348 1
+in  0b 0000 0346 1
+in  0b 0e81 034a 1
+in  0b 04d0 034c 1
+in  0b 03a2 034e 1
+in  0b 0000 0104 1
+in  0b 0100 0104 1
+in  0b 2710 0342 1
+in  0b 0000 0104 1
+in  0b 03fe 0340 1
+in  0b 010b 3012 1
+in  0b 61c7 3040 1
+in  0b 0010 301a 1
+in  0b 0000 301e 1
+in  0b 001e 301a 1
+in  0b 0100 0104 1
+in  0b 2710 0342 1
+in  0b 0000 0104 1
+in  0b 03fe 0340 1
+in  0b 010b 3012 1
+in  0b 03fe 0340 1
+in  0b 010b 3012 1
+in  0b 0100 0104 1
+in  0b 1609 305e 1
+in  0b 0000 0104 1
+out 01 0003 000f

@@ -61,6 +61,8 @@ pub struct Model {
     pub sensor: SensorKind,
     /// Camera-board protocol and timing, independent of the sensor family.
     pub profile: CameraProfile,
+    /// USB mode associated with this model's enumerated product ID.
+    pub usb_mode: UsbMode,
     /// Streamable sizes, largest first. Index = the "size index" used throughout.
     pub resolutions: &'static [Resolution],
     /// Pixel pitch in micrometres.
@@ -86,6 +88,12 @@ pub enum CameraProfile {
     Mu1803,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsbMode {
+    SuperSpeed,
+    HighSpeed,
+}
+
 /// AmScope MU1803-HS: 18 MP, onsemi AR1820HS, USB 3.0.
 pub const MU1803_HS: Model = Model {
     name: "MU1803-HS",
@@ -93,6 +101,7 @@ pub const MU1803_HS: Model = Model {
     product_id: 0x1142,
     sensor: SensorKind::Ar1820,
     profile: CameraProfile::Mu1803Hs,
+    usb_mode: UsbMode::SuperSpeed,
     resolutions: &[
         Resolution::new(4912, 3684),
         Resolution::new(2456, 1842),
@@ -127,8 +136,15 @@ pub const MU1803: Model = Model {
     ..MU1803_HS
 };
 
+/// The same MU1803 enumerates with a separate ID and slower timings on USB 2.
+pub const MU1803_USB2: Model = Model {
+    product_id: 0x4018,
+    usb_mode: UsbMode::HighSpeed,
+    ..MU1803
+};
+
 /// All models this crate knows how to drive.
-pub const MODELS: &[Model] = &[MU1803_HS, MU1803];
+pub const MODELS: &[Model] = &[MU1803_HS, MU1803, MU1803_USB2];
 
 /// Look up a model by USB IDs.
 pub fn find(vendor_id: u16, product_id: u16) -> Option<&'static Model> {

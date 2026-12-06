@@ -150,6 +150,16 @@ pub const MU1803_LINE_LENGTHS: [[u16; 4]; 3] = [
     [13400, 12000, 10000, 8000],
 ];
 
+/// MU1803 line lengths on USB 2. Unlike USB 3, these are never doubled by
+/// the sensor's clock-mode bit; the USB 2 PLL divides the pixel clock by four.
+pub const MU1803_USB2_LINE_LENGTHS: [[u16; 4]; 3] = [
+    [40000, 30000, 25000, 20000],
+    [20000, 18000, 14000, 10000],
+    [10000, 8000, 7000, 5650],
+];
+
+pub const MU1803_USB2_PRE_PLL_CLK_DIV: u16 = 24;
+
 impl SizeMode {
     pub fn line_length(&self, speed: u8, sixteen_bit: bool) -> u16 {
         let ll = self.line_length[speed.min(3) as usize];
