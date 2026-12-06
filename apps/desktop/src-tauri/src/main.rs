@@ -84,16 +84,38 @@ fn main() {
                     &check_updates,
                     &auto_update,
                     &PredefinedMenuItem::separator(app)?,
+                    #[cfg(target_os = "macos")]
+                    &PredefinedMenuItem::close_window(app, None)?,
+                    #[cfg(not(target_os = "macos"))]
                     &PredefinedMenuItem::quit(app, None)?,
                 ],
             )?;
+            #[cfg(target_os = "macos")]
+            let menu = {
+                // Preserve the standard app, Edit, View, Window and Help menus.
+                let menu = Menu::default(app.handle())?;
+                let mut file_index = None;
+                for (index, item) in menu.items()?.iter().enumerate() {
+                    if let Some(submenu) = item.as_submenu() {
+                        if submenu.text()? == "File" {
+                            file_index = Some(index);
+                            break;
+                        }
+                    }
+                }
+                let index = file_index.ok_or("default macOS menu is missing File")?;
+                menu.remove_at(index)?;
+                menu.insert(&file, index)?;
+                menu
+            };
+            #[cfg(not(target_os = "macos"))]
             let menu = Menu::with_items(app, &[&file])?;
+            app.set_menu(menu)?;
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("LoupeCam")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(800.0, 500.0)
-                .menu(menu)
                 .build()?;
 
             let dir = captures_dir.clone();
