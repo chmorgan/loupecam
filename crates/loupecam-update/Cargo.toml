@@ -8,6 +8,9 @@ repository.workspace = true
 publish = false
 rust-version.workspace = true
 
+[build-dependencies]
+semver = "1"
+
 [dependencies]
 ureq = { version = "3.4", features = ["json"] }
 serde.workspace = true

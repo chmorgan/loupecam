@@ -21,6 +21,9 @@ pub const REPOSITORY: &str = "cinderblock/loupecam";
 /// The target triple this binary was built for.
 pub const TARGET: &str = env!("LOUPECAM_TARGET");
 
+/// Release version or Git-derived development build identity.
+pub const VERSION: &str = env!("LOUPECAM_BUILD_VERSION");
+
 /// Largest binary we are willing to download.
 const MAX_DOWNLOAD: u64 = 200 * 1024 * 1024;
 
@@ -84,7 +87,7 @@ pub fn asset_name() -> String {
 }
 
 pub fn current_version() -> semver::Version {
-    semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("valid package version")
+    semver::Version::parse(VERSION).expect("valid build version")
 }
 
 /// Compare release precedence without treating Git build metadata as a release.
@@ -95,7 +98,7 @@ pub fn is_newer_release(candidate: &semver::Version, current: &semver::Version) 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(120)))
-        .user_agent(concat!("loupecam/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("loupecam/", env!("LOUPECAM_BUILD_VERSION")))
         .build()
         .into()
 }

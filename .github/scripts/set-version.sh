@@ -18,3 +18,4 @@ grep -E '^loupecam[-a-z]* = .*version' Cargo.toml
 # Keep Cargo.lock consistent so --locked builds still work.
 cargo update --workspace --quiet
 echo "VERSION=$v" >> "${GITHUB_ENV:-/dev/null}"
+echo "LOUPECAM_RELEASE_VERSION=$v" >> "${GITHUB_ENV:-/dev/null}"
