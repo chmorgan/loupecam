@@ -642,8 +642,37 @@ async fn display_events(State(s): State<AppState>) -> impl IntoResponse {
 }
 
 async fn snapshot(State(s): State<AppState>) -> ApiResult<Response> {
-    let p = s.preview.next(Duration::from_secs(3)).await.ok_or_else(|| unavailable("no frame from camera"))?;
+    // Subscribe before waking the renderer so its first frame cannot be missed.
+    let frames = s.preview.frames.subscribe();
+    let timeout = s.service.shared.frame_timeout.subscribe();
+    let _guard = s.preview.viewer();
+    let p = next_snapshot(frames, timeout).await.ok_or_else(|| unavailable("no frame from camera"))?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], p.jpeg.clone()).into_response())
+}
+
+async fn next_snapshot(
+    mut frames: tokio::sync::watch::Receiver<Option<Arc<crate::preview::PreviewFrame>>>,
+    mut timeout: tokio::sync::watch::Receiver<Duration>,
+) -> Option<Arc<crate::preview::PreviewFrame>> {
+    let mut deadline = tokio::time::Instant::now() + *timeout.borrow_and_update();
+    loop {
+        tokio::select! {
+            // Prefer a ready frame or timing update over an expired old deadline.
+            biased;
+            changed = frames.changed() => {
+                changed.ok()?;
+                if let Some(frame) = frames.borrow_and_update().clone() {
+                    return Some(frame);
+                }
+            }
+            changed = timeout.changed() => {
+                changed.ok()?;
+                // The exposure/restart may have begun after this request did.
+                deadline = tokio::time::Instant::now() + *timeout.borrow_and_update();
+            }
+            _ = tokio::time::sleep_until(deadline) => return None,
+        }
+    }
 }
 
 /// Motion-JPEG over `multipart/x-mixed-replace`: works in `<img>`, VLC, and most
@@ -820,4 +849,37 @@ fn asset_response(name: &str, bytes: Vec<u8>) -> Response {
     let mime = mime_guess::from_path(name).first_or_octet_stream();
     let cache = if name.contains("/assets/") || name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
     ([(header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string())], bytes).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preview::PreviewFrame;
+    use tokio::sync::watch;
+
+    #[tokio::test]
+    async fn snapshot_applies_timing_changes_while_waiting() {
+        let (_frames, frames_rx) = watch::channel(None);
+        let (timeout, timeout_rx) = watch::channel(Duration::from_secs(20));
+        let mut next = Box::pin(next_snapshot(frames_rx, timeout_rx));
+        assert!(futures_util::poll!(&mut next).is_pending());
+
+        // Model disconnect without sleeping through a long camera exposure.
+        timeout.send_replace(Duration::ZERO);
+        assert!(next.await.is_none());
+    }
+
+    #[tokio::test]
+    async fn snapshot_does_not_skip_a_frame_published_with_a_timing_change() {
+        let (frames, frames_rx) = watch::channel(None);
+        let (timeout, timeout_rx) = watch::channel(Duration::from_secs(5));
+        let mut next = Box::pin(next_snapshot(frames_rx, timeout_rx));
+        assert!(futures_util::poll!(&mut next).is_pending());
+
+        timeout.send_replace(Duration::from_secs(20));
+        frames.send_replace(Some(Arc::new(PreviewFrame {
+            jpeg: Bytes::from_static(b"jpeg"), width: 2, height: 2, sequence: 42,
+        })));
+        assert_eq!(next.await.unwrap().sequence, 42);
+    }
 }

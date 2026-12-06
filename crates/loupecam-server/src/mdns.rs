@@ -336,6 +336,7 @@ mod tests {
             stats: watch::Sender::new(LiveStats::default()),
             frame: watch::Sender::new(None),
             calibration: watch::Sender::new(Default::default()),
+            frame_timeout: watch::Sender::new(crate::service::DEFAULT_FRAME_TIMEOUT),
         });
         let addr: SocketAddr = "0.0.0.0:48123".parse().unwrap();
         let announcer = Announcer::start(&Announce { name: Some(name.clone()) }, addr, true, Arc::new(Auth::new(None, true, Some("t".into()), None)), false, shared.clone())

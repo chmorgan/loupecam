@@ -39,16 +39,6 @@ impl Preview {
         self.wake.notify_one();
         ViewerGuard(self.clone())
     }
-
-    /// Wait for the next preview frame newer than the current one (starting the
-    /// pipeline if idle).
-    pub async fn next(self: &Arc<Self>, timeout: Duration) -> Option<Arc<PreviewFrame>> {
-        let _guard = self.viewer();
-        let mut rx = self.frames.subscribe();
-        rx.mark_unchanged();
-        tokio::time::timeout(timeout, rx.changed()).await.ok()?.ok()?;
-        rx.borrow().clone()
-    }
 }
 
 /// Start the preview task.

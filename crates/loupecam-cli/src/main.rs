@@ -400,11 +400,12 @@ fn main() -> Result<()> {
         Cmd::Snap { opts, out, count, skip, develop } => {
             let mut cam = Camera::open_first()?;
             let rx = start(&mut cam, &opts)?;
+            let frame_wait = cam.geometry().unwrap().frame_timeout();
             for _ in 0..skip {
-                rx.recv_timeout(Duration::from_secs(5))?;
+                rx.recv_timeout(frame_wait)?;
             }
             for n in 0..count {
-                let f = rx.recv_timeout(Duration::from_secs(5))?;
+                let f = rx.recv_timeout(frame_wait)?;
                 let path = if count > 1 {
                     PathBuf::from(out.to_string_lossy().replace("{n}", &n.to_string()))
                 } else {

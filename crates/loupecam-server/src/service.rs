@@ -123,6 +123,25 @@ pub struct Shared {
     pub frame: watch::Sender<Option<FrameEnvelope>>,
     /// The connected camera's calibration (empty when none / no camera).
     pub calibration: watch::Sender<Arc<Calibration>>,
+    /// Current geometry-based wait, including an older exposure still in flight.
+    pub(crate) frame_timeout: watch::Sender<Duration>,
+}
+
+impl Shared {
+    fn publish_frame_timeout(&self, timeout: Duration, restarted: bool) {
+        if restarted {
+            // A new stream needs a fresh deadline even if its geometry is unchanged.
+            self.frame_timeout.send_replace(timeout);
+        } else {
+            self.frame_timeout.send_if_modified(|current| {
+                if *current == timeout {
+                    return false;
+                }
+                *current = timeout;
+                true
+            });
+        }
+    }
 }
 
 /// Handle to the camera actor.
@@ -145,6 +164,7 @@ impl Service {
             stats: watch::Sender::new(LiveStats::default()),
             frame: watch::Sender::new(None),
             calibration: watch::Sender::new(Arc::new(Calibration::default())),
+            frame_timeout: watch::Sender::new(DEFAULT_FRAME_TIMEOUT),
         });
         let actor = Actor::new(shared.clone(), rx, settings, source);
         let thread = std::thread::Builder::new()
@@ -208,6 +228,8 @@ struct Live {
     cam: AnyCamera,
     frames: FrameReceiver,
     last_frame: Instant,
+    /// Queued frames do not prove that a previous long integration has finished.
+    retain_timeout_until: Option<Instant>,
 }
 
 struct Actor {
@@ -228,8 +250,8 @@ struct Actor {
 
 /// Frames to discard after a reconfiguration before trusting exposure.
 const SETTLE_FRAMES: u32 = 4;
-/// No frames for this long means the stream is dead; reconnect.
-const STALL: Duration = Duration::from_secs(5);
+/// Bound waits while disconnected, before stream geometry is available.
+pub(crate) const DEFAULT_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Actor {
     fn new(shared: Arc<Shared>, rx: mpsc::Receiver<Command>, settings: Settings, source: Source) -> Self {
@@ -271,7 +293,7 @@ impl Actor {
                     self.on_frame(f);
                 }
                 Err(RecvError::Timeout) => {
-                    if live.last_frame.elapsed() > STALL {
+                    if live.last_frame.elapsed() > *self.shared.frame_timeout.borrow() {
                         self.disconnect("no frames from camera".into());
                     }
                 }
@@ -319,7 +341,8 @@ impl Actor {
             max_gain: Gain::max_multiplier(),
         });
         tracing::info!(serial = %i.serial, "camera connected and streaming");
-        self.live = Some(Live { cam, frames, last_frame: Instant::now() });
+        self.shared.publish_frame_timeout(cam.geometry().unwrap().frame_timeout(), true);
+        self.live = Some(Live { cam, frames, last_frame: Instant::now(), retain_timeout_until: None });
         self.ae_cooldown = SETTLE_FRAMES;
         self.set_status(Status::Streaming);
         Ok(())
@@ -331,6 +354,7 @@ impl Actor {
         self.device = None;
         self.latest = None;
         self.shared.frame.send_replace(None);
+        self.shared.publish_frame_timeout(DEFAULT_FRAME_TIMEOUT, true);
         self.set_status(Status::Searching(Some(why)));
     }
 
@@ -356,7 +380,13 @@ impl Actor {
     }
 
     fn on_frame(&mut self, f: RawFrame) {
-        let Some(live) = self.live.as_ref() else { return };
+        let Some(live) = self.live.as_mut() else { return };
+        // A queued pre-change frame can arrive while the sensor is still taking
+        // an old long exposure. Keep that budget through its bounded grace time.
+        if live.retain_timeout_until.is_some_and(|until| Instant::now() >= until) {
+            live.retain_timeout_until = None;
+            self.shared.publish_frame_timeout(live.cam.geometry().unwrap().frame_timeout(), false);
+        }
         let model = live.cam.model();
         let (size_index, origin) = self.frame_place();
         let env = FrameEnvelope { raw: Arc::new(f), model, size_index, origin };
@@ -475,14 +505,15 @@ impl Actor {
         let prev = std::mem::replace(&mut self.settings, next.clone());
         self.state_dirty = true;
         let Some(live) = self.live.as_mut() else { return Ok(()) };
+        let restarted = prev.needs_restart(&next);
+        let (pc, nc) = (prev.stream_config(&gains), next.stream_config(&gains));
         let r = (|| -> Result<(), loupecam::Error> {
-            if prev.needs_restart(&next) {
-                live.frames = live.cam.start(&next.stream_config(&gains))?;
+            if restarted {
+                live.frames = live.cam.start(&nc)?;
                 live.last_frame = Instant::now();
                 self.ae_cooldown = SETTLE_FRAMES;
                 return Ok(());
             }
-            let (pc, nc) = (prev.stream_config(&gains), next.stream_config(&gains));
             if pc.speed != nc.speed {
                 live.cam.set_speed(nc.speed)?;
             }
@@ -501,6 +532,18 @@ impl Actor {
             }
             Ok(())
         })();
+        if r.is_ok() {
+            let timeout = live.cam.geometry().unwrap().frame_timeout();
+            let previous_timeout = *self.shared.frame_timeout.borrow();
+            if restarted {
+                live.retain_timeout_until = None;
+            } else if timeout < previous_timeout && (pc.exposure_us != nc.exposure_us || pc.speed != nc.speed || pc.roi != nc.roi) {
+                live.retain_timeout_until = Some(Instant::now() + previous_timeout);
+            }
+            // An in-place change cannot cancel a long frame already exposing.
+            let timeout = if restarted { timeout } else { timeout.max(previous_timeout) };
+            self.shared.publish_frame_timeout(timeout, restarted);
+        }
         r.map_err(|e| {
             let msg = e.to_string();
             self.disconnect(msg.clone());
@@ -520,11 +563,11 @@ impl Actor {
         let gains = self.gains();
         let live = self.live.as_mut().ok_or("no camera connected")?;
         let model = live.cam.model();
-        let grab = |frames: &FrameReceiver, skip: u32| -> Result<RawFrame, String> {
+        let grab = |frames: &FrameReceiver, skip: u32, timeout: Duration| -> Result<RawFrame, String> {
             for _ in 0..skip {
-                frames.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+                frames.recv_timeout(timeout).map_err(|e| e.to_string())?;
             }
-            frames.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
+            frames.recv_timeout(timeout).map_err(|e| e.to_string())
         };
         let capture_mode = best_raw_mode(model);
         let switch = full_resolution && (self.settings.size_index != 0 || self.settings.roi.is_some()
@@ -541,13 +584,17 @@ impl Actor {
                 .map_err(|e| e.to_string())
                 .and_then(|frames| {
                     let geom = live.cam.geometry().ok_or("no stream geometry")?;
-                    grab(&frames, SETTLE_FRAMES).map(|raw| (raw, geom))
+                    let timeout = geom.frame_timeout();
+                    self.shared.publish_frame_timeout(timeout, true);
+                    grab(&frames, SETTLE_FRAMES, timeout).map(|raw| (raw, geom))
                 });
             let restore = start(&mut live.cam, &self.settings.stream_config(&gains)).map_err(|e| e.to_string());
             match restore {
                 Ok(frames) => {
                     live.frames = frames;
                     live.last_frame = Instant::now();
+                    live.retain_timeout_until = None;
+                    self.shared.publish_frame_timeout(live.cam.geometry().unwrap().frame_timeout(), true);
                     self.ae_cooldown = SETTLE_FRAMES;
                     self.set_status(Status::Streaming);
                 }
@@ -557,7 +604,7 @@ impl Actor {
         } else {
             // A fresh frame, not one that may predate the request.
             let geom = live.cam.geometry().ok_or("no stream geometry")?;
-            (grab(&live.frames, 0)?, geom)
+            (grab(&live.frames, 0, *self.shared.frame_timeout.borrow())?, geom)
         };
         let (size_index, origin) = if switch { (0, (0, 0)) } else { self.frame_place() };
         Ok(Captured {
@@ -627,11 +674,11 @@ impl Actor {
         cfg.pixel_mode = best_raw_mode(live.cam.model());
         cfg.exposure_us = spec.exposure_us;
         cfg.gain = spec.gain;
-        // Long exposures need a longer wait per frame.
-        let timeout = Duration::from_secs(5).max(Duration::from_micros(spec.exposure_us as u64 * 3));
         let r = (|| -> Result<Measurement, String> {
             let frames = live.cam.start(&cfg).map_err(|e| e.to_string())?;
             let geom = live.cam.geometry().ok_or("no stream geometry")?;
+            let timeout = geom.frame_timeout();
+            self.shared.publish_frame_timeout(timeout, true);
             for _ in 0..SETTLE_FRAMES {
                 frames.recv_timeout(timeout).map_err(|e| e.to_string())?;
             }
@@ -653,6 +700,8 @@ impl Actor {
             Ok(frames) => {
                 live.frames = frames;
                 live.last_frame = Instant::now();
+                live.retain_timeout_until = None;
+                self.shared.publish_frame_timeout(live.cam.geometry().unwrap().frame_timeout(), true);
                 self.ae_cooldown = SETTLE_FRAMES;
                 self.set_status(Status::Streaming);
             }
@@ -704,6 +753,7 @@ mod tests {
             stats: watch::Sender::new(LiveStats::default()),
             frame: watch::Sender::new(None),
             calibration: watch::Sender::new(Arc::new(Calibration::default())),
+            frame_timeout: watch::Sender::new(DEFAULT_FRAME_TIMEOUT),
         });
         let (_, rx) = mpsc::channel();
         Actor::new(shared, rx, settings, Source::Simulated)
@@ -757,6 +807,64 @@ mod tests {
         assert_eq!(restored.exposure_us, preview_exposure);
         assert_eq!(restored.format, SampleFormat::U8);
         assert_eq!(actor.live.as_ref().unwrap().cam.config(), Some(&preview_config));
+    }
+
+    #[test]
+    fn timing_changes_publish_before_frames_and_retain_in_flight_exposures() {
+        let settings = Settings {
+            size_index: 2,
+            speed: 0,
+            exposure_us: 1_000,
+            auto_exposure: false,
+            roi: Some(crate::settings::RoiSetting { x: 0, y: 0, width: 16, height: 16 }),
+            ..Settings::default()
+        };
+        let mut actor = simulated_actor(settings);
+        let mut timeout = actor.shared.frame_timeout.subscribe();
+        actor.connect().unwrap();
+        assert!(timeout.has_changed().unwrap(), "publish the stream start before its first frame");
+        assert_eq!(*timeout.borrow_and_update(), DEFAULT_FRAME_TIMEOUT);
+        assert!(actor.shared.frame.borrow().is_none());
+        // Geometry setters still work with the simulator paused; no long sleeps
+        // or hardware are needed to check publication and transition handling.
+        actor.live.as_mut().unwrap().cam.stop().unwrap();
+
+        let mut next = actor.settings.clone();
+        next.exposure_us = 6_000_000;
+        actor.apply(next).unwrap();
+        let actual = actor.live.as_ref().unwrap().cam.geometry().unwrap();
+        let long_timeout = actual.frame_timeout();
+        assert!(long_timeout > DEFAULT_FRAME_TIMEOUT);
+        assert!(long_timeout < Duration::from_secs(20), "use the clamped hardware exposure");
+        assert_eq!(*timeout.borrow_and_update(), long_timeout);
+        assert!(actor.shared.frame.borrow().is_none());
+
+        let mut next = actor.settings.clone();
+        next.exposure_us = 1_000;
+        actor.apply(next).unwrap();
+        assert_eq!(*timeout.borrow(), long_timeout, "the older long exposure may still be in flight");
+        assert!(!timeout.has_changed().unwrap(), "identical budgets must not extend snapshot waits");
+        actor.on_frame(raw(SampleFormat::U8, vec![32; 4]));
+        assert_eq!(*timeout.borrow(), long_timeout, "a queued old frame is not a freshness boundary");
+        let grace = actor.live.as_ref().unwrap().retain_timeout_until;
+        let mut next = actor.settings.clone();
+        next.gain = 2.0;
+        actor.apply(next).unwrap();
+        assert_eq!(actor.live.as_ref().unwrap().retain_timeout_until, grace, "unrelated edits must not prolong grace");
+        actor.live.as_mut().unwrap().retain_timeout_until = Some(Instant::now());
+        actor.on_frame(raw(SampleFormat::U8, vec![32; 4]));
+        assert_eq!(*timeout.borrow_and_update(), DEFAULT_FRAME_TIMEOUT);
+
+        actor.shared.publish_frame_timeout(long_timeout, false);
+        let mut next = actor.settings.clone();
+        next.size_index = 1;
+        actor.apply(next).unwrap();
+        assert_eq!(*timeout.borrow_and_update(), DEFAULT_FRAME_TIMEOUT, "a restart cancels the old exposure");
+        assert!(actor.live.as_ref().unwrap().retain_timeout_until.is_none());
+        actor.disconnect("test disconnect".into());
+        assert_eq!(*timeout.borrow_and_update(), DEFAULT_FRAME_TIMEOUT);
+        actor.connect().unwrap();
+        assert!(timeout.has_changed().unwrap(), "reconnect refreshes the deadline even with the same budget");
     }
 
     fn raw(format: SampleFormat, data: Vec<u8>) -> RawFrame {
