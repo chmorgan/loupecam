@@ -3,3 +3,7 @@
 #   sudo cp 99-loupecam.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
 # MU1803-HS
 SUBSYSTEM=="usb", ATTR{idVendor}=="0547", ATTR{idProduct}=="1142", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+# MU1803 (USB 3)
+SUBSYSTEM=="usb", ATTR{idVendor}=="0547", ATTR{idProduct}=="3018", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+# MU1803 (USB 2)
+SUBSYSTEM=="usb", ATTR{idVendor}=="0547", ATTR{idProduct}=="4018", MODE="0660", GROUP="plugdev", TAG+="uaccess"
