@@ -105,8 +105,8 @@ enum Command {
     Shutdown,
 }
 
-/// What to measure with [`Service::measure`]: averaged raw 12-bit frames at fixed
-/// settings, with auto exposure, white balance and ROI out of the way.
+/// What to measure with [`Service::measure`]: averaged raw frames at fixed settings,
+/// normalised to 12-bit units, with auto exposure, white balance and ROI out of the way.
 #[derive(Debug, Clone, Copy)]
 pub struct MeasureSpec {
     pub size_index: usize,
@@ -615,7 +615,7 @@ impl Actor {
         cfg.size_index = spec.size_index;
         cfg.roi = None;
         cfg.binning = false;
-        cfg.pixel_mode = loupecam::PixelMode::Raw12;
+        cfg.pixel_mode = best_raw_mode(live.cam.model());
         cfg.exposure_us = spec.exposure_us;
         cfg.gain = spec.gain;
         // Long exposures need a longer wait per frame.
@@ -635,9 +635,7 @@ impl Actor {
                     (w, h) = (f.width, f.height);
                     sum = vec![0.0; (w * h) as usize];
                 }
-                for (acc, px) in sum.iter_mut().zip(f.data.as_chunks::<2>().0) {
-                    *acc += u16::from_le_bytes(*px) as f32;
-                }
+                accumulate_calibration(&mut sum, &f)?;
             }
             sum.iter_mut().for_each(|v| *v /= n as f32);
             Ok(Measurement { width: w, height: h, pattern, mean: sum, exposure_us: geom.exposure_us, frames: n })
@@ -660,11 +658,31 @@ fn best_raw_mode(model: &Model) -> loupecam::PixelMode {
     if model.max_bit_depth >= 12 { loupecam::PixelMode::Raw12 } else { loupecam::PixelMode::Raw8 }
 }
 
+/// Keep calibration in its existing 12-bit units. Eight-bit input contributes
+/// multiples of 16; normalisation does not add precision to the source samples.
+fn accumulate_calibration(sum: &mut [f32], frame: &RawFrame) -> Result<(), String> {
+    let bits = frame.format.bits();
+    let scale = 2f32.powi(12 - i32::from(bits));
+    match frame.format {
+        loupecam::SampleFormat::U8 => {
+            for (acc, &sample) in sum.iter_mut().zip(&frame.data) {
+                *acc += f32::from(sample) * scale;
+            }
+        }
+        loupecam::SampleFormat::U16 { .. } => {
+            for (acc, sample) in sum.iter_mut().zip(frame.data.as_chunks::<2>().0) {
+                *acc += f32::from(u16::from_le_bytes(*sample)) * scale;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use loupecam::protocol::model::{MU1803, MU1803_HS};
-    use loupecam::{PixelMode, SampleFormat};
+    use loupecam::{BayerPattern, PixelMode, SampleFormat};
 
     fn simulated_actor(settings: Settings) -> Actor {
         let shared = Arc::new(Shared {
@@ -706,9 +724,32 @@ mod tests {
         assert_eq!(restored.format, SampleFormat::U8);
     }
 
+    fn raw(format: SampleFormat, data: Vec<u8>) -> RawFrame {
+        RawFrame { width: 2, height: 2, format, data, trailer: Default::default() }
+    }
+
     #[test]
     fn stills_and_calibration_respect_native_bit_depth() {
         assert_eq!(best_raw_mode(&MU1803), PixelMode::Raw8);
         assert_eq!(best_raw_mode(&MU1803_HS), PixelMode::Raw12);
+    }
+
+    #[test]
+    fn raw8_calibration_retains_existing_units_and_clipping_detection() {
+        let frame = raw(SampleFormat::U8, vec![0, 1, 128, 255]);
+        let mut sum = vec![0.0; 4];
+        accumulate_calibration(&mut sum, &frame).unwrap();
+        assert_eq!(sum, [0.0, 16.0, 2048.0, 4080.0]);
+        let measurement = Measurement {
+            width: 2, height: 2, pattern: BayerPattern::Rggb,
+            mean: sum, exposure_us: 1000.0, frames: 1,
+        };
+        assert_eq!(measurement.clipped(), 0.25);
+
+        let frame12 = raw(SampleFormat::U16 { bits: 12 },
+            [0u16, 16, 2048, 4080].into_iter().flat_map(u16::to_le_bytes).collect());
+        let mut sum12 = vec![0.0; 4];
+        accumulate_calibration(&mut sum12, &frame12).unwrap();
+        assert_eq!(measurement.mean, sum12);
     }
 }
