@@ -58,6 +58,10 @@ fn main() {
         simulate_camera: false,
     };
 
+    let mut context = tauri::generate_context!();
+    context.package_info_mut().version = loupecam_update::current_version();
+    context.config_mut().version = Some(loupecam_update::VERSION.to_owned());
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -123,7 +127,7 @@ fn main() {
             updater::spawn(app.handle().clone());
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to build the app");
 
     app.run(|app, event| {
