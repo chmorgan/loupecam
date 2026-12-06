@@ -236,7 +236,7 @@ impl Runner {
         }
         self.update_profile(|p| p.dark = Some(Dark { measured_at: now(), black_level: black, defects }))?;
         Ok(format!(
-            "black level {:.1} / {:.1} / {:.1} (R/G/B, 12-bit); defective pixels per resolution: {counts:?}",
+            "black level {:.1} / {:.1} / {:.1} (R/G/B, 12-bit units); defective pixels per resolution: {counts:?}",
             black[0], black[1], black[2]
         ))
     }
