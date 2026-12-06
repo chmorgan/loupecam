@@ -515,15 +515,17 @@ impl Actor {
             }
             frames.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
         };
-        let switch = full_resolution && (self.settings.size_index != 0 || self.settings.roi.is_some() || self.settings.bit_depth != 12);
+        let capture_mode = best_raw_mode(model);
+        let switch = full_resolution && (self.settings.size_index != 0 || self.settings.roi.is_some()
+            || self.settings.bit_depth != capture_mode.sample_format().bits());
         let raw = if switch {
             self.status = Status::Busy("capturing at full resolution".into());
             self.shared.state.send_modify(|s| s.status = self.status.clone());
-            // Stills always use 12-bit samples.
+            // Use the camera's highest supported raw precision for stills.
             let mut cfg = self.settings.stream_config(&gains);
             cfg.size_index = 0;
             cfg.roi = None;
-            cfg.pixel_mode = loupecam::PixelMode::Raw12;
+            cfg.pixel_mode = capture_mode;
             let r = live
                 .cam
                 .start(&cfg)
@@ -648,5 +650,22 @@ impl Actor {
             Err(e) => self.disconnect(e.to_string()),
         }
         r
+    }
+}
+
+fn best_raw_mode(model: &Model) -> loupecam::PixelMode {
+    if model.max_bit_depth >= 12 { loupecam::PixelMode::Raw12 } else { loupecam::PixelMode::Raw8 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loupecam::protocol::model::{MU1803, MU1803_HS};
+    use loupecam::PixelMode;
+
+    #[test]
+    fn stills_and_calibration_respect_native_bit_depth() {
+        assert_eq!(best_raw_mode(&MU1803), PixelMode::Raw8);
+        assert_eq!(best_raw_mode(&MU1803_HS), PixelMode::Raw12);
     }
 }
