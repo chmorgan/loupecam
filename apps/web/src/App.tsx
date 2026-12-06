@@ -64,6 +64,8 @@ function CameraApp({ access }: { access: AccessState }) {
     window.setTimeout(() => setToast((t) => (t === m ? null : t)), 4000)
   }, [])
   const cam = useCamera(flash)
+  const hardwareRoi = cam.state?.device?.hardwareRoi ?? false
+  const activeTool = tool === 'roi' && !hardwareRoi ? 'pan' : tool
   // "USB stick only" with no stick blocks saving, until a stick is inserted or the user
   // chooses to save on this device for now (which lasts until the next stick).
   const [localSince, setLocalSince] = useState<number | null>(null)
@@ -103,6 +105,10 @@ function CameraApp({ access }: { access: AccessState }) {
         const { gains } = await api.whiteBalance(r)
         flash(`White balance set: ${gains.map((g) => g.toFixed(2)).join(' / ')}`)
       } else if (t === 'roi') {
+        if (!hardwareRoi) {
+          setTool('pan')
+          return
+        }
         await api.roi(r)
       } else if (t === 'chart') {
         await api.runCalibration({ step: 'color', region: r })
@@ -121,12 +127,12 @@ function CameraApp({ access }: { access: AccessState }) {
         e.preventDefault()
         capture()
       } else if (e.key === 'Escape') setTool('pan')
-      else if (e.key === 'r') setTool('roi')
+      else if (e.key === 'r' && hardwareRoi) setTool('roi')
       else if (e.key === 'w') setTool('wb')
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [capture])
+  }, [capture, hardwareRoi])
 
   // The session ended (expired, or someone changed the access settings): ask again.
   const { refresh } = access
@@ -178,7 +184,7 @@ function CameraApp({ access }: { access: AccessState }) {
                 ['wb', 'White-balance region', 'W'],
               ] as [Tool, string, string][]
             ).map(([t, label, key]) => (
-              <button key={t} className={tool === t ? 'active' : ''} onClick={() => setTool(t)} title={`${label} (${key})`}>
+              <button key={t} className={activeTool === t ? 'active' : ''} disabled={t === 'roi' && !hardwareRoi} onClick={() => setTool(t)} title={t === 'roi' && !hardwareRoi ? 'ROI is unavailable for this camera' : `${label} (${key})`}>
                 {label}
               </button>
             ))}
@@ -201,7 +207,7 @@ function CameraApp({ access }: { access: AccessState }) {
               {busy ? 'Capturing…' : 'Capture'}
             </button>
           </div>
-          <Viewer frame={cam.frame} tool={tool} overlays={overlays} umPerPixel={umPerPixel} onRegion={onRegion} message={status ?? undefined} />
+          <Viewer frame={cam.frame} tool={activeTool} overlays={overlays} umPerPixel={umPerPixel} onRegion={onRegion} message={status ?? undefined} />
         </div>
         <aside className="sidebar">
           {cam.stats && (

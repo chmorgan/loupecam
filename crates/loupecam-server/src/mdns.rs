@@ -305,6 +305,7 @@ mod tests {
             resolutions: vec![],
             pixel_size_um: 1.25,
             max_bit_depth: 12,
+            hardware_roi: true,
             max_gain: 16.0,
         }
     }
