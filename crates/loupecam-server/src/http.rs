@@ -410,7 +410,10 @@ fn find_capture(s: &AppState, name: &str, loc: Option<Location>) -> ApiResult<st
 async fn get_capture(State(s): State<AppState>, Path(name): Path<String>, Query(q): Query<LocationQuery>, req: Request) -> ApiResult<Response> {
     use tower::ServiceExt;
     let path = find_capture(&s, &name, q.location)?;
-    let r = tower_http::services::ServeFile::new(path).oneshot(req).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let r = tower_http::services::ServeFile::new(path)
+        .oneshot(req)
+        .await
+        .unwrap_or_else(|never| match never {});
     Ok(r.map(Body::new))
 }
 
