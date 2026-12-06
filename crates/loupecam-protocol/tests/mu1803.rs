@@ -471,6 +471,31 @@ fn alternate_sensor_clock_bit_scales_line_length_and_pixel_rate_together() {
 }
 
 #[test]
+fn wrong_sensor_id_short_reads_and_missing_ack_disable_transfers() {
+    for reply in [vec![0, 0x51, 8], vec![0, 0x50], vec![0, 0x50, 9]] {
+        let mut mock = Mock::new();
+        mock.sensor_reply = reply;
+        let result = Session::open(&mut mock, &MU1803, 0x5ee0);
+        assert!(matches!(
+            result,
+            Err(Error::UnexpectedResponse { request: 0x0a, .. })
+        ));
+        assert_disabled(&mock);
+    }
+}
+
+#[test]
+fn unsupported_fpga_generations_disable_transfers_before_reading_factory_data() {
+    for version in [0x0500_u16, 0x1000] {
+        let mut mock = Mock::new();
+        mock.fpga_reply = version.to_be_bytes().to_vec();
+        let result = Session::open(&mut mock, &MU1803, 0x5ee0);
+        assert!(matches!(result, Err(Error::Unsupported(_))));
+        assert_disabled(&mock);
+    }
+}
+
+#[test]
 fn stopping_an_active_stream_disables_transfers_even_when_the_sensor_write_fails() {
     for model in [&MU1803, &MU1803_USB2] {
         let mut session = opened_model(model);
@@ -519,6 +544,29 @@ fn stopping_an_active_stream_attempts_both_disables_and_status_after_first_disab
         );
         assert!(session.config().is_none());
         assert!(session.geometry().is_none());
+    }
+}
+
+#[test]
+fn failed_reseed_disables_transfers_and_allows_a_fresh_seed_to_recover() {
+    for model in [&MU1803, &MU1803_USB2] {
+        let mut session = opened_model(model);
+        session.transport().sensor_reply = vec![0, 0x50, 9];
+        assert!(matches!(
+            session.reseed(0xee4e),
+            Err(Error::UnexpectedResponse { request: 0x0a, .. })
+        ));
+        assert_disabled(session.transport());
+        session.transport().sensor_reply = vec![0, 0x50, 8];
+        session.transport().clear();
+        session.reseed(0xabcd).unwrap();
+        let cfg = captured_config(2, 0);
+        let geom = session.start(&cfg).unwrap();
+        assert_eq!(session.transport().log[0], "in  16 abcd 0000 2");
+        assert!(session.transport().transfers_enabled);
+        assert!(session.transport().seed_valid);
+        assert_eq!(session.config(), Some(&cfg));
+        assert_eq!(session.geometry(), Some(geom));
     }
 }
 

@@ -187,38 +187,46 @@ impl<T: Transport> Session<T> {
         let r = t.control_in(rq::SEED, seed, 0, 2)?;
         expect_ack(rq::SEED, &r)?;
         let mut s = Session { t, key: rq::session_key(seed), model, pixel_rate_hz: ar1820::PIXEL_RATE_HZ, streaming: None };
-        s.transfer_enable(true)?;
-        s.t.delay(SENSOR_POWER_UP);
-        let sensor_id = s.check_sensor_id()?;
-        let _status = s.t.control_in(rq::STATUS, 0, 0, 1)?;
-        // Validate the MU1803 frame-trailer generation before using it.
-        let mu_fpga = if model.profile == CameraProfile::Mu1803 {
-            Some(s.check_mu1803_fpga()?)
-        } else {
-            None
-        };
-        let factory = FactoryData::parse(&s.read_flash()?)?;
-        let firmware_version = s.read_string(rq::FW_VERSION)?;
-        let hardware_version = s.read_string(rq::HW_VERSION)?;
-        let fpga = match mu_fpga {
-            Some(fpga) => fpga,
-            None => s.read16(rq::READ_FPGA_VERSION)?,
-        };
-        if model.profile == CameraProfile::Mu1803Hs {
-            s.write_sensor(reg::UNKNOWN_30B4, 0x0011)?;
-            let _ = s.t.control_in(rq::READ3, 0, 0x30b2, 3)?;
+        let opened = (|| {
+            s.transfer_enable(true)?;
+            s.t.delay(SENSOR_POWER_UP);
+            let sensor_id = s.check_sensor_id()?;
+            let _status = s.t.control_in(rq::STATUS, 0, 0, 1)?;
+            // Validate the MU1803 frame-trailer generation before using it.
+            let mu_fpga = if model.profile == CameraProfile::Mu1803 {
+                Some(s.check_mu1803_fpga()?)
+            } else {
+                None
+            };
+            let factory = FactoryData::parse(&s.read_flash()?)?;
+            let firmware_version = s.read_string(rq::FW_VERSION)?;
+            let hardware_version = s.read_string(rq::HW_VERSION)?;
+            let fpga = match mu_fpga {
+                Some(fpga) => fpga,
+                None => s.read16(rq::READ_FPGA_VERSION)?,
+            };
+            if model.profile == CameraProfile::Mu1803Hs {
+                s.write_sensor(reg::UNKNOWN_30B4, 0x0011)?;
+                let _ = s.t.control_in(rq::READ3, 0, 0x30b2, 3)?;
+            }
+            Ok(DeviceInfo {
+                model,
+                serial: factory.serial.clone(),
+                firmware_version,
+                hardware_version,
+                fpga_version: ((fpga >> 8) as u8, fpga as u8),
+                sensor_id,
+                production_date: factory.production_date(),
+                factory,
+            })
+        })();
+        match opened {
+            Ok(info) => Ok((s, info)),
+            Err(error) => {
+                let _ = s.disable_transfers();
+                Err(error)
+            }
         }
-        let info = DeviceInfo {
-            model,
-            serial: factory.serial.clone(),
-            firmware_version,
-            hardware_version,
-            fpga_version: ((fpga >> 8) as u8, fpga as u8),
-            sensor_id,
-            production_date: factory.production_date(),
-            factory,
-        };
-        Ok((s, info))
     }
 
     /// Start a new scrambling session on an already-open camera. Required before
@@ -229,11 +237,17 @@ impl<T: Transport> Session<T> {
         let r = self.t.control_in(rq::SEED, seed, 0, 2)?;
         expect_ack(rq::SEED, &r)?;
         self.key = rq::session_key(seed);
-        self.transfer_enable(true)?;
-        self.t.delay(SENSOR_POWER_UP);
-        self.check_sensor_id()?;
-        let _status = self.t.control_in(rq::STATUS, 0, 0, 1)?;
-        Ok(())
+        let result = (|| {
+            self.transfer_enable(true)?;
+            self.t.delay(SENSOR_POWER_UP);
+            self.check_sensor_id()?;
+            let _status = self.t.control_in(rq::STATUS, 0, 0, 1)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = self.disable_transfers();
+        }
+        result
     }
 
     pub fn model(&self) -> &'static Model {
