@@ -15,10 +15,26 @@ it publishes the libraries to crates.io, PyPI and npm (see
 
 - `vX.Y.Z-suffix` (e.g. `v1.3.0-rc.1`) publishes a **pre-release**. Installed apps
   ignore pre-releases.
-- The `version` in `Cargo.toml` does not need bumping; the tag wins. Bump it anyway when
-  convenient so local builds report something sensible.
+- The `version` in `Cargo.toml` does not need bumping; release builds use the tag.
 - To rebuild an existing tag with a fixed workflow: Actions → Release → *Run workflow*,
   with the tag.
+
+Local applications report a Git-derived version such as `0.2.0+dev.45.g485ed9b`:
+the nearest release tag, commit distance, and commit hash. Modified tracked files
+add `.dirty`; untracked files do not. Without a reachable release tag, builds use
+the manifest version with `+dev.notag.g<hash>`; without Git information they use
+`+dev.unknown` and emit a warning. Update comparisons ignore the build metadata.
+
+This version appears in the running app, CLI, web UI, and discovery. Local native
+bundle metadata still comes from packaging; official release bundles use the tag.
+The existing automatic-update policy is unchanged. An unknown Git baseline cannot
+establish whether a published release contains the local source changes.
+
+The release workflow sets `LOUPECAM_RELEASE_VERSION` after stamping the manifests,
+so releases report exactly their tag version even though stamping changes files.
+For a manual release build, set this variable in the build environment to the
+stamped Cargo package version; a mismatch is an error. Writing `GITHUB_ENV` in
+`set-version.sh` only exports it to subsequent Actions steps, not the caller's shell.
 
 ## Package registries
 
