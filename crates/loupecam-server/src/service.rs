@@ -478,6 +478,7 @@ impl Actor {
         let r = (|| -> Result<(), loupecam::Error> {
             if prev.needs_restart(&next) {
                 live.frames = live.cam.start(&next.stream_config(&gains))?;
+                live.last_frame = Instant::now();
                 self.ae_cooldown = SETTLE_FRAMES;
                 return Ok(());
             }
