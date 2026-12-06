@@ -424,6 +424,20 @@ impl Settings {
         Ok(())
     }
 
+    /// Adapt saved settings when connecting a camera with different capabilities.
+    /// Explicit changes made while connected are validated instead of coerced.
+    pub fn fit_model(&mut self, model: &Model) {
+        if self.bit_depth > model.max_bit_depth {
+            self.bit_depth = 8;
+        }
+        if !hardware_roi_supported(model) {
+            self.roi = None;
+        }
+        if self.size_index >= model.resolutions.len() {
+            self.size_index = model.resolutions.len().saturating_sub(1);
+        }
+    }
+
     /// Validate camera-dependent settings before changing the active stream.
     pub fn validate_for_model(&self, model: &Model) -> Result<(), SettingsError> {
         self.validate()?;
@@ -578,6 +592,23 @@ mod tests {
         let j = serde_json::to_value(&s).unwrap();
         assert_eq!(j["antiFlicker"], "off");
         assert_eq!(j["tone"]["curve"], "srgb");
+    }
+
+    #[test]
+    fn saved_settings_fit_connected_camera() {
+        let mut settings = Settings {
+            bit_depth: 12,
+            roi: Some(RoiSetting { x: 0, y: 0, width: 100, height: 100 }),
+            ..Settings::default()
+        };
+        let original = settings.clone();
+        settings.fit_model(&MU1803_HS);
+        assert_eq!(settings, original);
+
+        settings.fit_model(&MU1803);
+        assert_eq!(settings.bit_depth, 8);
+        assert_eq!(settings.roi, None);
+        settings.validate_for_model(&MU1803).unwrap();
     }
 
     #[test]

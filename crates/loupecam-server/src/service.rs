@@ -297,6 +297,8 @@ impl Actor {
             Source::Usb => AnyCamera::open_first().map_err(|e| e.to_string())?,
             Source::Simulated => AnyCamera::simulated(),
         };
+        self.settings.fit_model(cam.model());
+        self.settings.validate_for_model(cam.model()).map_err(|e| e.to_string())?;
         // Load this camera's calibration first: it can change gain register choices.
         let profile = crate::calibration::load(&cam.info().serial);
         self.shared.calibration.send_replace(Arc::new(Calibration::new(profile)));
