@@ -71,6 +71,9 @@ signing key, which is compiled into the app, before anything is installed.
 Requirements: [Rust](https://rustup.rs) (stable) and, for the web UI and desktop app,
 [Bun](https://bun.sh).
 
+Recording tests enabled by `cargo test -p loupecam-server --features openh264`
+also require FFmpeg's `ffmpeg` and `ffprobe` executables on `PATH`.
+
 ```sh
 # Build the web UI once (served by `loupecam serve --web-ui`)
 cd apps/web && bun install && bun run build && cd ../..

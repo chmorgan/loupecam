@@ -435,8 +435,8 @@ mod tests {
         assert_eq!(fit(1000, 2000, 1920, 1080), (540, 1080));
     }
 
-    /// Encode a moving test pattern, mux it, and have ffmpeg check the file (skipped when
-    /// ffmpeg isn't on PATH). Also checks that a file cut off mid-fragment still plays.
+    /// Encode a moving test pattern and validate the file with ffprobe and ffmpeg.
+    /// Requires both tools on PATH. Also checks recovery after truncation.
     #[cfg(feature = "openh264")]
     #[test]
     fn encode_and_mux_roundtrip() {
@@ -464,24 +464,42 @@ mod tests {
                 .args(["stream=codec_name,width,height,nb_read_frames,color_space", "-of", "csv=p=0"])
                 .arg(p)
                 .output()
+                .expect("failed to run ffprobe; install FFmpeg and ensure ffprobe is on PATH")
         };
-        let Ok(out) = probe(&path) else {
-            eprintln!("ffprobe not found; skipping the container check");
-            return;
-        };
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = probe(&path);
+        assert!(
+            out.status.success(),
+            "ffprobe failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr),
+        );
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(text.trim(), format!("h264,{w},{h},bt709,{n}"), "ffprobe: {text}");
         // Decoding the whole file reports no errors.
-        let d = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&path).args(["-f", "null", "-"]).output().unwrap();
-        assert!(d.stderr.is_empty(), "{}", String::from_utf8_lossy(&d.stderr));
+        let d = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"]).arg(&path)
+            .args(["-f", "null", "-"])
+            .output()
+            .expect("failed to run ffmpeg; install FFmpeg and ensure ffmpeg is on PATH");
+        assert!(
+            d.status.success() && d.stderr.is_empty(),
+            "ffmpeg decode failed ({}): {}",
+            d.status,
+            String::from_utf8_lossy(&d.stderr),
+        );
 
         // Truncate mid-file, as a power cut would: the complete fragments still decode.
         let bytes = std::fs::read(&path).unwrap();
         let cut = path.with_extension("cut.mp4");
         std::fs::write(&cut, &bytes[..bytes.len() * 2 / 3]).unwrap();
-        let out = probe(&cut).unwrap();
-        let frames: u32 = String::from_utf8_lossy(&out.stdout).trim().rsplit(',').next().unwrap().parse().unwrap();
+        let out = probe(&cut);
+        let text = String::from_utf8_lossy(&out.stdout);
+        let frames: u32 = text.trim().rsplit(',').next().unwrap().parse()
+            .unwrap_or_else(|e| panic!(
+                "invalid ffprobe frame count ({e}); status: {}; stdout: {text}; stderr: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr),
+            ));
         assert!(frames >= 30 && frames < n, "{frames} frames survive truncation");
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&cut);
