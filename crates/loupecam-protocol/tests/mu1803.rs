@@ -16,6 +16,8 @@ use std::time::Duration;
 
 struct Mock {
     key: u16,
+    seed_valid: bool,
+    transfers_enabled: bool,
     log: Vec<String>,
     raw_in: Vec<(u8, u16, u16, u16)>,
     delay_points: Vec<(usize, Duration)>,
@@ -23,6 +25,8 @@ struct Mock {
     sensor_reply: Vec<u8>,
     clock_reply: Vec<u8>,
     fpga_reply: Vec<u8>,
+    reject_sensor_writes: bool,
+    fail_next_disable: bool,
 }
 
 impl Mock {
@@ -39,6 +43,8 @@ impl Mock {
         flash.extend_from_slice(&serial);
         Self {
             key: 0,
+            seed_valid: false,
+            transfers_enabled: false,
             log: Vec::new(),
             raw_in: Vec::new(),
             delay_points: Vec::new(),
@@ -46,6 +52,8 @@ impl Mock {
             sensor_reply: vec![0x00, 0x50, 0x08],
             clock_reply: vec![0x58, 0x40, 0x08],
             fpga_reply: vec![0x05, 0x02],
+            reject_sensor_writes: false,
+            fail_next_disable: false,
         }
     }
 
@@ -69,12 +77,18 @@ impl Transport for Mock {
         Ok(match (req, v, i, length) {
             (0x16, _, 0, 2) => {
                 self.key = value.rotate_right(4);
+                self.seed_valid = true;
                 vec![0x08]
             }
             (0x0a, 0, 0, 3) => self.sensor_reply.clone(),
             (0x0a, 0, 0x3064, 3) => self.clock_reply.clone(),
             (0x0c, 0, 0xfeff, 2) => self.fpga_reply.clone(),
-            (0x0b | 0x0d, _, _, 1) => vec![0x08],
+            (0x0b, _, _, 1) => vec![if self.reject_sensor_writes || !self.seed_valid {
+                0x09
+            } else {
+                0x08
+            }],
+            (0x0d, _, _, 1) => vec![if self.seed_valid { 0x08 } else { 0x09 }],
             (0x10, 0, 0, 1) => vec![0x33],
             (0x20, offset, 0, _) => {
                 let off = usize::from(offset);
@@ -92,6 +106,14 @@ impl Transport for Mock {
         assert!(matches!(value, 0 | 3));
         self.log
             .push(format!("out {req:02x} {value:04x} {index:04x}"));
+        if value == 0 {
+            if self.fail_next_disable {
+                self.fail_next_disable = false;
+                return Err(Error::Transfer("injected first disable failure".into()));
+            }
+            self.seed_valid = false;
+        }
+        self.transfers_enabled = value != 0;
         Ok(())
     }
 
@@ -126,6 +148,22 @@ fn captured_config(size: usize, speed: u8) -> StreamConfig {
     cfg.exposure_us = 20_000;
     cfg.gain = Gain::from_register(0x1609);
     cfg
+}
+
+fn assert_disabled(mock: &Mock) {
+    assert!(!mock.transfers_enabled);
+    assert!(!mock.seed_valid);
+    assert_eq!(
+        mock.log
+            .iter()
+            .filter(|line| *line == "out 01 0000 000f")
+            .count(),
+        2
+    );
+    assert!(
+        !mock.log.iter().any(|line| line.starts_with("in  20")),
+        "identity failure must precede flash reads"
+    );
 }
 
 #[test]
@@ -430,6 +468,58 @@ fn alternate_sensor_clock_bit_scales_line_length_and_pixel_rate_together() {
     assert_eq!(geom.line_length_pck, 13_400);
     assert_eq!(geom.exposure_lines(20_000), 399);
     assert!((geom.max_fps(399) - 534_000_000.0 / (26_800.0 * 1022.0)).abs() < 1e-6);
+}
+
+#[test]
+fn stopping_an_active_stream_disables_transfers_even_when_the_sensor_write_fails() {
+    for model in [&MU1803, &MU1803_USB2] {
+        let mut session = opened_model(model);
+        session.start(&captured_config(2, 0)).unwrap();
+        session.transport().clear();
+        session.transport().reject_sensor_writes = true;
+        assert!(matches!(
+            session.stop(),
+            Err(Error::UnexpectedResponse { request: 0x0b, .. })
+        ));
+        assert_disabled(session.transport());
+        assert_eq!(
+            session.transport().log,
+            [
+                "in  0b 0000 0100 1",
+                "out 01 0000 000f",
+                "out 01 0000 000f",
+                "in  17 0000 0000 2",
+            ]
+        );
+        assert!(session.config().is_none());
+        assert!(session.geometry().is_none());
+    }
+}
+
+#[test]
+fn stopping_an_active_stream_attempts_both_disables_and_status_after_first_disable_fails() {
+    for model in [&MU1803, &MU1803_USB2] {
+        let mut session = opened_model(model);
+        session.start(&captured_config(2, 0)).unwrap();
+        session.transport().clear();
+        session.transport().fail_next_disable = true;
+        assert!(matches!(
+            session.stop(),
+            Err(Error::Transfer(detail)) if detail == "injected first disable failure"
+        ));
+        assert_disabled(session.transport());
+        assert_eq!(
+            session.transport().log,
+            [
+                "in  0b 0000 0100 1",
+                "out 01 0000 000f",
+                "out 01 0000 000f",
+                "in  17 0000 0000 2",
+            ]
+        );
+        assert!(session.config().is_none());
+        assert!(session.geometry().is_none());
+    }
 }
 
 #[test]

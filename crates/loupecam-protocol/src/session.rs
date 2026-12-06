@@ -403,11 +403,14 @@ impl<T: Transport> Session<T> {
     }
 
     pub fn stop(&mut self) -> Result<()> {
-        self.write_sensor(reg::MODE_SELECT, 0)?;
-        self.transfer_enable(false)?;
-        self.transfer_enable(false)?;
-        let _ = self.t.control_in(rq::STOPPED, 0, 0, 2)?;
+        // Always attempt to disable transfers, even if a sensor write fails.
+        let sensor = self.write_sensor(reg::MODE_SELECT, 0);
+        let disabled = self.disable_transfers();
+        let stopped = self.t.control_in(rq::STOPPED, 0, 0, 2);
         self.streaming = None;
+        sensor?;
+        disabled?;
+        stopped?;
         Ok(())
     }
 
@@ -716,6 +719,12 @@ impl<T: Transport> Session<T> {
 
     fn transfer_enable(&mut self, on: bool) -> Result<()> {
         self.t.control_out(rq::TRANSFER, if on { 3 } else { 0 }, 0x0f, &[])
+    }
+
+    fn disable_transfers(&mut self) -> Result<()> {
+        let first = self.transfer_enable(false);
+        let second = self.transfer_enable(false);
+        first.and(second)
     }
 
     fn read_flash(&mut self) -> Result<Vec<u8>> {
